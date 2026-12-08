@@ -74,7 +74,7 @@ export default function ActivatePage() {
           <CheckCircle2 className="h-16 w-16 text-green-500 mx-auto" />
           <h1 className="text-2xl font-bold">Account Activated!</h1>
           <p className="text-muted-foreground text-sm">
-            Your password has been set. You can now log in to ISMS.
+            Your password has been set. You can now log in to Station Flow.
           </p>
           <p className="text-xs text-muted-foreground">Redirecting to login in 3 seconds…</p>
           <Button className="w-full" onClick={() => navigate("/login")}>Go to Login</Button>
@@ -133,7 +133,7 @@ export default function ActivatePage() {
         </div>
 
         <p className="text-sm text-center text-muted-foreground">
-          Set a password to activate your ISMS account. You'll use it to log in.
+          Set a password to activate your Station Flow account. You'll use it to log in.
         </p>
 
         <form onSubmit={handleSubmit} className="space-y-4">

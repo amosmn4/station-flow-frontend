@@ -19,7 +19,6 @@ const IDLE_LOCK_MS = 10 * 60 * 1000;
 // underlying refresh-token session, so without this an admin's "Revoke session"
 // / "Force logout" action would silently do nothing until the token happened to
 // expire. This is a deliberately cheap, read-only check (no token rotation).
-const SESSION_CHECK_MS = 60 * 1000;
 
 interface AuthContextValue {
   isAuthenticated: boolean;
@@ -70,22 +69,15 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     return () => clearInterval(id);
   }, [isAuthenticated]);
 
-  // Revoked-session detection — a session revoked from another device/by an
-  // admin (SecuritySettingsModal "Revoke"/"Force Logout") only marks the DB
-  // row; the still-open tab's access token remains valid until it naturally
-  // expires. Polling this cheap read-only endpoint closes that gap so the
-  // revoked device is logged out within seconds instead of up to 15 minutes,
-  // without the user needing to refresh the page. checkSession()'s own logout
-  // side-effect (via the shared "auth:logout" event in api.ts) does the actual
-  // work — this just surfaces a clearer, reason-specific toast.
   useEffect(() => {
     if (!isAuthenticated) return;
-    const id = setInterval(() => {
+    function checkOnFocus() {
       authService.checkSession().catch(error => {
         if (error instanceof ApiError && error.status === 401) toast.error("Your session has ended.");
       });
-    }, SESSION_CHECK_MS);
-    return () => clearInterval(id);
+    }
+    window.addEventListener("focus", checkOnFocus);
+    return () => window.removeEventListener("focus", checkOnFocus);
   }, [isAuthenticated]);
 
   // Idle auto-lock — only meaningful once a PIN exists to unlock with again.

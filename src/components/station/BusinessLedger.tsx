@@ -1,0 +1,240 @@
+import { useState } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { Button } from "@/components/ui/button";
+import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
+import { Choice, DataTable, Field, Form, NamedOptions, Panel, RowAction, Totals, VarianceCell, errorMessage } from "./StationControls";
+import { RecordActions } from "./RecordActions";
+import { Export, ReportHistory, type SavedReport } from "./StationReports";
+import { dateTime, money, read, today, write, type Shift, type Workspace } from "./operations";
+
+type Client = { id: string; code: string; name: string; email?: string; phone?: string; vehicles?: string };
+type Invoice = { id: string; client: { name: string }; reference: string; shiftId?: string; vehicle?: string;
+  issuedAt: string; description: string; gross: number; discount: number; total: number; balance: number };
+type Payment = { id: string; reference: string; paidAt: string; method: string; amount: number;
+  invoice: { reference: string; shiftId?: string; client: { name: string } } };
+type PumpReading = { id: string; day: string; pump: { name: string; fuelType: string }; opening: string; closing: string; litres: string };
+type TankReading = { id: string; day: string; tank: string; fuelType: string; litres: string; opening?: string; received?: string; dispensed?: string; expected?: string; variance?: string; note?: string };
+type Ledger = { clients: Client[]; invoices: Invoice[]; payments: Payment[]; pumps: PumpReading[]; tanks: TankReading[] };
+type Kind = keyof Ledger | "closeouts";
+type Props = { path: string; workspace: Workspace; refresh: () => Promise<unknown> };
+
+const templates: Record<Kind, string> = {
+  pumps: "pump,day,opening,closing",
+  tanks: "tank,fuelType,day,litres,opening,received,dispensed,note",
+  clients: "code,name,email,phone,vehicles",
+  invoices: "clientCode,reference,shiftId,vehicle,description,gross,discount,day",
+  payments: "invoiceReference,reference,method,amount,day",
+  closeouts: "shiftId,day,opening,closing,litres,cash,mpesa,card,discount,note",
+};
+
+export function CsvImport({ kind, path, refresh }: Pick<Props, "path" | "refresh"> & { kind: Kind }) {
+  const [file, setFile] = useState<File | null>(null);
+  return <Form variant="outline" trigger={kind === "closeouts" ? "Import closeouts" : "Import CSV"} label="Import records" disabled={false} onSave={async () => {
+    if (!file || file.size > 500000) throw new Error("Select a CSV file of up to 500 KB.");
+    const result = await write<{ count: number; reconciled: number }>(`${path}/ledger/${kind}/import`, { csv: await file.text() });
+    await refresh();
+    const { toast } = await import("sonner");
+    toast.success(`${result.count} records imported.${kind === "closeouts" ? ` ${result.reconciled} reconciled.` : ""}`);
+    setFile(null);
+  }}>
+    <div className="sm:col-span-2 space-y-2">
+      <p className="text-sm text-muted-foreground">Use YYYY-MM-DD dates and plain numbers. Enter up to 100 records per file.</p>
+      <Button variant="outline" type="button" onClick={() => {
+        const url = URL.createObjectURL(new Blob([templates[kind] + "\r\n"], { type: "text/csv" }));
+        const link = document.createElement("a"); link.href = url; link.download = `${kind}-template.csv`; link.click();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+      }}>Download CSV template</Button>
+    </div>
+    <Field label="CSV file" type="file" accept=".csv,text/csv" required onChange={event => setFile(event.target.files?.[0] ?? null)} />
+  </Form>;
+}
+
+const paymentColumns = [
+  { label: "Date", value: (row: Payment) => dateTime(row.paidAt) },
+  { label: "Client", value: (row: Payment) => row.invoice.client.name },
+  { label: "Invoice", value: (row: Payment) => row.invoice.reference },
+  { label: "Payment reference", value: (row: Payment) => row.reference },
+  { label: "Method", value: (row: Payment) => row.method },
+  { label: "Amount (KES)", value: (row: Payment) => row.amount / 100 },
+];
+
+function invoicePrint(row: Invoice, station: string) {
+  const popup = window.open("", "_blank", "width=720,height=650");
+  if (!popup) return;
+  popup.opener = null;
+  popup.document.title = `Invoice ${row.reference}`;
+  popup.document.body.style.cssText = "font: 16px system-ui; margin: 48px; white-space: pre-wrap";
+  popup.document.body.textContent = [
+    station, `Customer invoice ${row.reference}`, `Issued ${dateTime(row.issuedAt)}`, `Client: ${row.client.name}`,
+    `Vehicle: ${row.vehicle || "—"}`, "", row.description, "", `Gross: ${money(row.gross)}`,
+    `Discount: ${money(row.discount)}`, `Invoice total: ${money(row.total)}`, `Outstanding: ${money(row.balance)}`,
+  ].join("\n");
+  popup.print();
+}
+
+export function InvoiceForm({ path, workspace, refresh, shift, clients: supplied }: Props & {
+  shift?: Shift; clients?: Client[];
+}) {
+  const list = useQuery({ queryKey: ["operations", path, "invoice-clients"], enabled: !supplied,
+    queryFn: () => read<{ clients: Client[] }>(path + "/ledger?view=clients") });
+  const clients = supplied ?? list.data?.clients;
+  return <Form variant={shift ? "outline" : "default"} trigger={shift ? "Add invoice" : "Issue customer invoice"} label="Save invoice" onSave={async fields => { await write(path + "/ledger/invoices", { ...fields, shiftId: shift?.id ?? fields.shiftId }); await refresh(); }} success="Invoice issued."
+        disabled={!clients?.length}>
+        <Choice label="Customer" name="clientCode" options={(clients ?? []).map(client => ({ id: client.code, name: client.name }))} />
+        <Field label="Invoice number" name="reference" required maxLength={120} />
+        {shift ? <p className="sm:col-span-2 text-sm text-muted-foreground">{shift.pumpName} · {shift.staffName}</p> : <Choice label="Linked fuel shift" name="shiftId" optional options={[{ id: "", name: "Standalone invoice" },
+          ...workspace.shifts.map(shift => ({ id: shift.id, name: `${shift.pumpName} · ${shift.staffName} · ${dateTime(shift.openedAt)}` }))]} />}
+        <Field label="Vehicle registration" name="vehicle" maxLength={60} />
+        <Field label="Description" name="description" required maxLength={120} />
+        <Field label="Gross amount (KES)" name="gross" type="number" min="0.01" step="0.01" required />
+        <Field label="Discount (KES)" name="discount" type="number" min="0" step="0.01" defaultValue="0" />
+        <Field label="Business date" name="day" type="date" defaultValue={today()} required />
+      </Form>;
+}
+
+function InvoicePayment({ invoice, save }: { invoice: Invoice; save: (fields: Record<string, string>) => Promise<void> }) {
+  return <Form variant="outline" trigger="Record payment" label="Save payment" success="Payment saved."
+    onSave={fields => save({ ...fields, invoiceReference: invoice.reference })}>
+    <p className="sm:col-span-2 text-sm">{invoice.reference} · {invoice.client.name} · Balance {money(invoice.balance)}</p>
+    <Field label="Payment reference" name="reference" required maxLength={120} />
+    <Choice label="Payment method" name="method" options={NamedOptions(["Cash", "M-Pesa", "Card", "Bank"])} />
+    <Field label="Amount (KES)" name="amount" type="number" min="0.01" max={invoice.balance / 100}
+      step="0.01" defaultValue={invoice.balance / 100} required />
+    <Field label="Business date" name="day" type="date" defaultValue={today()} required />
+  </Form>;
+}
+
+export function BusinessLedger({ path, workspace, refresh, view, station = "Station Flow" }: Props & {
+  view: "pumps" | "tanks" | "clients" | "invoices" | "payments" | "report"; station?: string;
+}) {
+  const daily = view === "report";
+  const cache = useQueryClient();
+  const [savedPayments, setSavedPayments] = useState<Payment[]>([]);
+  const [receipt, setReceipt] = useState<Payment | null>(null);
+  const [range, setRange] = useState({ from: daily ? today() : "", to: daily ? today() : "" });
+  const [invoice, setInvoice] = useState<Invoice | null>(null);
+  const [preview, setPreview] = useState(false);
+  const query = useQuery({ queryKey: ["operations", path, "ledger", range], enabled: !daily,
+    queryFn: () => read<Ledger>(`${path}/ledger?${new URLSearchParams(range)}`) });
+  const data = query.data;
+  const save = (kind: Kind) => async (fields: Record<string, string>) => {
+    await write(`${path}/ledger/${kind}`, fields);
+    await refresh();
+  };
+  const labels = { pumps: "Daily pump readings", tanks: "Wet stock · tank readings", clients: "Fleet clients",
+    invoices: "Customer invoices", payments: "Client payments", report: "Daily client payments report" };
+
+  const paymentRows = daily ? savedPayments : data?.payments ?? [];
+  const payments = <DataTable headings={[...paymentColumns.map(col => col.label), "Action"]}
+    rows={paymentRows.map(row => ({ id: row.id, cells: [...paymentColumns.map(col => col.value(row)),
+      <div className="flex flex-wrap gap-1"><RowAction action="view" label="View receipt" onClick={() => setReceipt(row)} />
+      {!daily && <RecordActions path={path} kind="payment" id={row.id} title={row.reference} refresh={refresh} />}</div>] }))} />;
+  function openCollections(saved: SavedReport<{ payments: Payment[] }>) {
+    setRange({ from: saved.criteria.from, to: saved.criteria.to });
+    setSavedPayments(saved.snapshot.payments);
+    setPreview(true);
+  }
+
+  const actions = <>
+      {view !== "clients" && <Form variant="outline" trigger={daily ? "Daily collections" : "Filter dates"} label={daily ? "Preview report" : "Apply dates"}
+        onSave={async values => {
+          if (daily) {
+            openCollections(await write(path + "/collection-report", { from: values.from, to: values.from }));
+            await cache.invalidateQueries({ queryKey: ["operations", path, "saved-reports"] });
+          } else setRange({ from: values.from, to: values.to });
+        }}>
+        <Field label={daily ? "Business date" : "From date"} name="from" type="date" defaultValue={range.from} required={daily} />
+        {!daily && <Field label="To date" name="to" type="date" defaultValue={range.to} />}
+      </Form>}
+      {view !== "report" && <CsvImport path={path} kind={view} refresh={refresh} />}
+      {view === "pumps" && <Form trigger="Record pump readings" label="Save readings" onSave={save("pumps")} success="Pump readings saved.">
+        <Choice label="Pump" name="pump" options={workspace.pumps.map(pump => ({ id: pump.name, name: pump.name }))} placeholder="Choose pump" />
+        <Field label="Business date" name="day" type="date" defaultValue={today()} required />
+        <Field label="Opening meter (L)" name="opening" type="number" min="0" step="0.001" required />
+        <Field label="Closing meter (L)" name="closing" type="number" min="0" step="0.001" required />
+      </Form>}
+      {view === "tanks" && <Form trigger="Record tank level" label="Save level" onSave={save("tanks")} success="Tank level saved.">
+        <Field label="Tank name" name="tank" required maxLength={120} />
+        <Choice label="Fuel type" name="fuelType" options={NamedOptions(["Diesel", "Petrol", "Kerosene"])} />
+        <Field label="Business date" name="day" type="date" defaultValue={today()} required />
+        <Field label="Measured fuel level (L)" name="litres" type="number" min="0" step="0.001" required />
+        <Field label="Opening stock (L, optional)" name="opening" type="number" min="0" step="0.001" />
+        <Field label="Received (L, optional)" name="received" type="number" min="0" step="0.001" />
+        <Field label="Dispensed (L, optional)" name="dispensed" type="number" min="0" step="0.001" />
+        <Field label="Source reference or note" name="note" maxLength={190} />
+      </Form>}
+      {view === "clients" && <Form trigger="Add client" label="Save client" onSave={save("clients")} success="Client saved.">
+        <Field label="Client code" name="code" required maxLength={120} />
+        <Field label="Client name" name="name" required maxLength={120} />
+        <Field label="Email" name="email" type="email" maxLength={190} />
+        <Field label="Phone" name="phone" type="tel" maxLength={60} />
+        <Field label="Fleet vehicle registrations" name="vehicles" maxLength={190} />
+      </Form>}
+      {view === "invoices" && <InvoiceForm path={path} workspace={workspace} refresh={refresh} clients={data?.clients ?? []} />}
+      {view === "payments" && <Form trigger="Record client payment" label="Save payment" onSave={save("payments")} success="Payment saved.">
+        <Field label="Invoice number" name="invoiceReference" required maxLength={120} />
+        <Field label="Payment reference" name="reference" required maxLength={120} />
+        <Choice label="Payment method" name="method" options={NamedOptions(["Cash", "M-Pesa", "Card", "Bank"])} />
+        <Field label="Amount (KES)" name="amount" type="number" min="0.01" step="0.01" required />
+        <Field label="Business date" name="day" type="date" defaultValue={today()} required />
+      </Form>}
+  </>;
+  const content = <>
+    {query.isFetching && <p className="text-sm text-muted-foreground">Loading records…</p>}
+    {query.error && <p role="alert" className="text-sm text-destructive">{errorMessage(query.error)}</p>}
+    {data && view === "pumps" && <DataTable headings={["Date", "Pump", "Fuel", "Opening (L)", "Closing (L)", "Dispensed (L)"]}
+      rows={data.pumps.map(row => ({ id: row.id, cells: [row.day, row.pump.name, row.pump.fuelType, row.opening, row.closing, row.litres] }))} />}
+    {data && view === "tanks" && <DataTable headings={["Date", "Tank", "Fuel", "Opening (L)", "Received (L)", "Dispensed (L)", "Expected (L)", "Measured (L)", "Variance (L)", "Source"]}
+      rows={data.tanks.map(row => ({ id: row.id, cells: [row.day, row.tank, row.fuelType, row.opening ?? "—", row.received ?? "—", row.dispensed ?? "—", row.expected ?? "—", row.litres, row.variance == null ? "—" : <VarianceCell value={Number(row.variance)} format={value => value.toFixed(3) + " L"} />, row.note ?? "—"] }))} />}
+    {data && view === "clients" && <DataTable headings={["Code", "Client", "Email", "Phone", "Vehicles", "Action"]}
+      rows={data.clients.map(row => ({ id: row.id, cells: [row.code, row.name, row.email, row.phone, row.vehicles, <RecordActions path={path} kind="client" id={row.id} title={row.name} refresh={refresh} fields={{ name: row.name, email: row.email, phone: row.phone, vehicles: row.vehicles }} />] }))} />}
+    {data && view === "invoices" && <DataTable headings={["Date", "Number", "Customer", "Vehicle", "Total", "Balance", "Action"]}
+      rows={data.invoices.map(row => ({ id: row.id, cells: [dateTime(row.issuedAt), row.reference, row.client.name, row.vehicle ?? "—",
+        money(row.total), money(row.balance), <div className="flex flex-wrap gap-1"><RowAction action="view" label="Preview invoice" onClick={() => setInvoice(row)} /><RecordActions path={path} kind="invoice" id={row.id} title={row.reference} refresh={refresh} />{row.balance > 0 && <InvoicePayment invoice={row} save={save("payments")} />}</div>] }))} />}
+    {data && view === "payments" && payments}
+    {daily && <ReportHistory path={path} scope="collections" onOpen={openCollections} />}
+    <Dialog open={preview && daily} onOpenChange={setPreview}>
+      <DialogContent aria-describedby={undefined} className="max-h-[90vh] w-[96vw] max-w-5xl overflow-y-auto">
+        <DialogTitle>Client payments · {range.from}</DialogTitle>
+        {<>
+          <Totals values={["Cash", "M-Pesa", "Card", "Bank"].map(method => [
+            method, savedPayments.filter(row => row.method === method).reduce((sum, row) => sum + row.amount, 0),
+          ])} />
+          {payments}
+          <Export name={`client-payments-${range.from}`} rows={savedPayments} columns={paymentColumns} />
+        </>}
+      </DialogContent>
+    </Dialog>
+    <Dialog open={!!receipt} onOpenChange={open => { if (!open) setReceipt(null); }}>
+      {receipt && <DialogContent aria-describedby={undefined}>
+        <DialogTitle>Payment receipt {receipt.reference}</DialogTitle>
+        <dl className="space-y-2">{paymentColumns.map(column => <div key={column.label}>
+          <dt className="text-sm text-muted-foreground">{column.label}</dt><dd>{column.value(receipt)}</dd>
+        </div>)}</dl>
+        <div className="flex flex-wrap gap-2">
+          <Export name={"receipt-" + receipt.reference} rows={[receipt]} columns={paymentColumns} />
+          <Button variant="brand" onClick={() => {
+            const popup = window.open("", "_blank", "width=720,height=650");
+            if (!popup) return;
+            popup.opener = null;
+            popup.document.title = "Receipt " + receipt.reference;
+            popup.document.body.style.cssText = "font: 16px system-ui; margin: 48px; white-space: pre-wrap";
+            popup.document.body.textContent = ["Payment receipt", ...paymentColumns.map(column =>
+              column.label + ": " + column.value(receipt))].join("\n");
+            popup.print();
+          }}>Print / Save PDF</Button>
+        </div>
+      </DialogContent>}
+    </Dialog>
+    <Dialog open={!!invoice} onOpenChange={open => { if (!open) setInvoice(null); }}>
+      {invoice && <DialogContent aria-describedby={undefined}>
+        <DialogTitle>Customer invoice {invoice.reference}</DialogTitle>
+        <p>{invoice.client.name} · {dateTime(invoice.issuedAt)} · {invoice.vehicle ?? "No vehicle specified"}</p>
+        <p>{invoice.description}</p>
+        <Totals values={[["Gross", invoice.gross], ["Discount", invoice.discount], ["Total", invoice.total], ["Balance", invoice.balance]]} />
+        <Button onClick={() => invoicePrint(invoice, station)}>Print invoice</Button>
+      </DialogContent>}
+    </Dialog>
+  </>;
+  return <Panel title={labels[view]} actions={actions}>{content}</Panel>;
+}

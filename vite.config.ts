@@ -31,7 +31,7 @@ export default defineConfig({
       },
       manifest: {
         id: "/",
-        name: "ISMS Station Flow",
+        name: "Station Flow",
         short_name: "Station Flow",
         description: "Station Flow — multi-business service station management by Krestworks Solutions.",
         start_url: "/",

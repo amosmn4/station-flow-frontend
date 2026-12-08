@@ -1,27 +1,29 @@
+import { Eye } from "lucide-react";
 import { toast } from "sonner";
 import { useState } from "react";
-import { Link, Navigate, useParams } from "react-router-dom";
+import { Link, Navigate, useParams, useSearchParams } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ModulePageShell } from "@/components/layout/ModulePageShell";
-import { Card } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { useAppPaths } from "@/hooks/useAppPaths";
 import { useSession } from "@/data/sessionStore";
-import { Choice, DataTable, Empty, Field, Form, ModuleTabs, Panel, errorMessage } from "@/components/station/StationControls";
-import { Fuel, Staff } from "@/components/station/FuelStaff";
+import { Choice, DataTable, Empty, Field, Form, ModuleTabs, Panel, RowAction, errorMessage } from "@/components/station/StationControls";
+import { RecordActions } from "@/components/station/RecordActions";
+import { Fuel, Pumps, Staff } from "@/components/station/FuelStaff";
 import { Finance, Reports } from "@/components/station/StationReports";
-import { StationTrade } from "@/components/station/StationTrade";
+import { BusinessLedger } from "@/components/station/BusinessLedger";
+import { StationDashboard } from "@/components/station/StationDashboard";
+import { StockCatalogue, workTabs } from "@/components/station/StationWork";
+import { History, StationTrade } from "@/components/station/StationTrade";
 import { read, sectionModules, write, type StationList, type Workspace } from "@/components/station/operations";
-import { navigation, overview, stationsPage } from "@/components/station/navigation";
+import { autoServices, navigation, overview, stationsPage } from "@/components/station/navigation";
 
-function Setup({ data, onSelect, refresh, base }: {
-  data: StationList; onSelect: (id: string) => void; refresh: () => Promise<unknown>; base: string;
+function Setup({ data, onSelect, refresh, base, actionsOnly = false, selected = "", overviewActions = false }: {
+  data: StationList; onSelect: (id: string) => void; refresh: () => Promise<unknown>; base: string; actionsOnly?: boolean; selected?: string; overviewActions?: boolean;
 }) {
-  const [stationId, setStationId] = useState("");
-  return <div className="space-y-5">
-    <div className="grid gap-5 lg:grid-cols-2">
-      <Panel title="Register a station">
-        <Form label="Register station" success="Station registered." onSave={async fields => {
+  const [stationId, setStationId] = useState(selected);
+  if (actionsOnly) return <>
+        <Form variant={overviewActions ? "gold" : "default"} label="Register station" success="Station registered." onSave={async fields => {
           const station = await write<{ id: string }>("", fields);
           setStationId(station.id);
           onSelect(station.id);
@@ -30,10 +32,7 @@ function Setup({ data, onSelect, refresh, base }: {
           <Field label="Station name" name="name" required maxLength={120} />
           <Field label="Town (optional)" name="city" maxLength={120} />
         </Form>
-      </Panel>
-      <Panel title="Create a station manager">
-        {!data.stations.length && <p className="mb-4 text-sm text-muted-foreground">Register a station first.</p>}
-        <Form label="Create manager" disabled={!data.stations.length} onSave={async fields => {
+        <Form variant={overviewActions ? "default" : "brand"} label="Create manager" disabled={!data.stations.length} onSave={async fields => {
           confirmPassword(fields);
           const { emailStatus } = await write<{ emailStatus: string }>(`/${fields.stationId}/managers/create`, { name: fields.name, email: fields.email, password: fields.password });
           managerNotice("Manager created.", emailStatus);
@@ -45,29 +44,29 @@ function Setup({ data, onSelect, refresh, base }: {
           <Field label="Email address" name="email" type="email" required maxLength={190} />
           <PasswordFields />
         </Form>
-      </Panel>
-    </div>
+  </>;
+  return <div className="space-y-5">
     <Panel title="Registered stations">
       <DataTable headings={["Station", "Town", "Station managers", "Action"]} rows={data.stations.map(station => ({
         id: station.id, cells: [station.name, station.city ?? "—",
           data.stationManagers.filter(manager => manager.homeLocation === station.id).map(manager =>
             <div key={manager.id}>{manager.name} · {manager.email} ({manager.status})</div>),
-          <Button variant="outline" size="sm" asChild>
-            <Link to={base} onClick={() => onSelect(station.id)}>View station</Link>
-          </Button>],
+          <div className="flex gap-1 flex-wrap"><RowAction action="view" label={"View " + station.name} asChild>
+            <Link to={base} onClick={() => onSelect(station.id)}><Eye aria-hidden="true" /></Link>
+          </RowAction><RecordActions path={"/" + station.id} kind="station" id={station.id} title={station.name} refresh={refresh} fields={{ name: station.name, city: station.city }} /></div>],
       }))} />
     </Panel>
     <Panel title="Station managers">
       <DataTable headings={["Name", "Email", "Station", "Status", "Action"]} rows={data.stationManagers.map(manager => ({
         id: manager.id,
         cells: [manager.name, manager.email, data.stations.find(station => station.id === manager.homeLocation)?.name ?? "—",
-          manager.status, <Form trigger="Reset password" label="Save new password" onSave={async fields => {
+          manager.status, <div className="flex flex-wrap gap-1"><RecordActions path={"/" + manager.homeLocation} kind="manager" id={manager.id} title={manager.name} refresh={refresh} fields={{ name: manager.name, email: manager.email }} /><Form trigger="Reset password" label="Save new password" onSave={async fields => {
             confirmPassword(fields);
             const { emailStatus } = await write<{ emailStatus: string }>(
               `/${manager.homeLocation}/managers/${manager.id}/password`, { password: fields.password });
             managerNotice("Password reset. Previous sessions ended.", emailStatus);
             await refresh();
-          }}><p className="sm:col-span-2 text-sm">{manager.name} · {manager.email}</p><PasswordFields /></Form>],
+          }}><p className="sm:col-span-2 text-sm">{manager.name} · {manager.email}</p><PasswordFields /></Form></div>],
       }))} />
     </Panel>
   </div>;
@@ -75,8 +74,8 @@ function Setup({ data, onSelect, refresh, base }: {
 
 function PasswordFields() {
   return <>
-    <Field label="Password (at least 12 characters)" name="password" type="password" autoComplete="new-password" required minLength={12} maxLength={72} />
-    <Field label="Confirm password" name="confirmPassword" type="password" autoComplete="new-password" required minLength={12} maxLength={72} />
+    <Field label="Password (at least 8 characters)" name="password" type="password" autoComplete="new-password" required minLength={8} maxLength={72} />
+    <Field label="Confirm password" name="confirmPassword" type="password" autoComplete="new-password" required minLength={8} maxLength={72} />
     <p className="sm:col-span-2 text-sm text-muted-foreground">The email includes sign-in instructions. Share the password with the manager privately.</p>
   </>;
 }
@@ -90,46 +89,17 @@ function managerNotice(message: string, emailStatus: string) {
   else toast.warning(`${message} ${emailStatus === "unconfigured" ? "Email is not configured." : "Email delivery failed."}`);
 }
 
-function Overview({ workspace, base }: { workspace: Workspace; base: string }) {
-  return <div className="space-y-5">
-    <div className="grid gap-3 sm:grid-cols-3">
-      {[
-        { label: "Open fuel shifts", value: workspace.shifts.filter(shift => !shift.endedAt).length, section: "fuel" },
-        { label: "Variances to resolve", value: workspace.shifts.filter(shift => shift.endedAt).length, section: "fuel" },
-        { label: "Staff clocked in", value: workspace.clocks.length, section: "staff" },
-      ].map(item => <Link to={`${base}/${item.section}`} key={item.label}>
-        <Card className="p-4 hover:border-primary"><p className="text-sm text-muted-foreground">{item.label}</p>
-          <p className="mt-1 text-2xl font-semibold">{item.value}</p></Card>
-      </Link>)}
-    </div>
-    {(!workspace.pumps.length || !workspace.staff.length) && <Panel title="Set up your first fuel shift">
-      <ol className="list-decimal space-y-1 pl-5 text-sm">
-        <li><Link className="underline" to={`${base}/fuel`}>Add a pump and select its fuel type.</Link></li>
-        <li><Link className="underline" to={`${base}/staff`}>Add the staff member who will run the pump.</Link></li>
-        <li><Link className="underline" to={`${base}/fuel`}>Open a shift by selecting the pump, staff member and fuel price.</Link></li>
-      </ol>
-    </Panel>}
-    <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
-      {navigation.map(({ section, label, icon: Icon, description }) =>
-        <Link to={`${base}/${section}`} key={section}>
-          <Card className="flex h-full gap-3 p-4 hover:border-primary">
-            <Icon className="h-5 w-5 shrink-0 text-primary" />
-            <div><h2 className="font-semibold">{label}</h2><p className="text-sm text-muted-foreground">{description}</p></div>
-          </Card>
-        </Link>)}
-    </div>
-  </div>;
-}
-
 export default function StationOperationsPage() {
   const { section = "" } = useParams();
+  const [params] = useSearchParams();
+  const service = autoServices.find(item => item.id === params.get("service")) ?? autoServices[0];
   const page = [overview, stationsPage, ...navigation].find(item => item.section === section);
   const { base } = useAppPaths();
   const { user } = useSession();
   const cache = useQueryClient();
   const [selection, setSelection] = useState(() => sessionStorage.getItem(`operations.station.${user.id}`) ?? "");
   const list = useQuery({ queryKey: ["operations", "stations", user.id], queryFn: () => read<StationList>("") });
-  const station = list.data?.stations.find(item => item.id === selection) ?? list.data?.stations[0];
+  const station = list.data?.stations.find(item => item.id === selection) ?? (list.data?.stations.length === 1 ? list.data.stations[0] : undefined);
   const path = station ? `/${station.id}` : "";
   const workspace = useQuery({ queryKey: ["operations", path, "workspace"], enabled: !!station && !!page && section !== "locations",
     queryFn: () => read<Workspace>(`${path}/workspace`) });
@@ -140,39 +110,66 @@ export default function StationOperationsPage() {
     sessionStorage.setItem(`operations.station.${user.id}`, id);
   }
 
+  if (section === "carwash" || section === "lubricants") return <Navigate replace to={base + "/automotive?service=" + (section === "carwash" ? "Car+Wash" : "Lubricants")} />;
   if (!page) return <Navigate to={base} replace />;
   if (section === "locations" && list.data && !list.data.admin) return <Navigate to={base} replace />;
   const data = workspace.data;
-  const props = data ? { workspace: data, path, base, refresh } : null;
-  return <ModulePageShell title={page.label} description={section === "locations" ? "Register stations and assign their managers." : station?.name ?? ""} icon={page.icon}>
+  const props = data ? { workspace: data, path, base, refresh, station: station?.name } : null;
+  const adminActions = list.data?.admin && (section === "locations" || !section);
+  const hasStations = !!list.data?.stations.length;
+  return <ModulePageShell title={section === "automotive" ? service.label : page.label} description={section === "locations" ? "Register stations and assign their managers." : station?.name ?? "Select a station"} icon={page.icon}
+    actions={<>
+      {list.data?.admin && section !== "locations" && hasStations && <Choice label="Viewing station" options={list.data.stations}
+        placeholder="Select station" value={station?.id ?? ""} onChange={select} />}
+      {adminActions && <Setup data={list.data} onSelect={select} refresh={refresh} base={base} selected={station?.id} overviewActions={!section} actionsOnly />}
+      {props && section === "fuel" && <>
+        <Button size="sm" variant="brand" asChild><Link to={base + "/inventory?inventory=Wet+stock"}>Wet stock</Link></Button>
+      </>}
+    </>}>
     {list.isLoading && <Empty>Loading stations…</Empty>}
     {list.error && <p role="alert" className="text-sm text-destructive">{errorMessage(list.error)}</p>}
     {section === "locations" && list.data?.admin && <Setup data={list.data} onSelect={select} refresh={refresh} base={base} />}
-    {section !== "locations" && list.data && !station && <Panel title="No station available">
-      {list.data.admin ? <Button asChild><Link to={`${base}/locations`}>Register a station</Link></Button>
+    {section !== "locations" && list.data && !station && <Panel title={hasStations ? "Choose a station" : "No station available"}>
+      {list.data.admin && hasStations ? <Empty>Select the station you want to work in.</Empty> : list.data.admin ? <Button asChild><Link to={`${base}/locations`}>Register a station</Link></Button>
         : <Empty>Ask your administrator to assign an active station to your account.</Empty>}
     </Panel>}
-    {section !== "locations" && list.data?.admin && station && <div className="max-w-xs">
-      <Choice label="Viewing station" options={list.data.stations} value={station.id} onChange={select} />
-    </div>}
     {section !== "locations" && workspace.isFetching && !data && <Empty>Loading station records…</Empty>}
     {workspace.error && <p role="alert" className="text-sm text-destructive">{errorMessage(workspace.error)}</p>}
     {props && <div key={`${path}-${section}`}>
-      {section === "" && <Overview workspace={props.workspace} base={base} />}
-      {section === "fuel" && <ModuleTabs tabs={[
-        { label: "Operations", render: () => <Fuel {...props} /> },
-        { label: "Reports", render: () => <Reports path={path} staff={props.workspace.staff} module="Fuel" /> },
+      {section === "" && <StationDashboard workspace={data} path={path} base={base} admin={!!list.data?.admin} />}
+      {section === "fuel" && <ModuleTabs scope="fuel" tabs={[
+        { label: "Shifts", render: () => <Fuel {...props} /> },
+        { label: "Pumps", render: () => <Pumps {...props} /> },
+        { label: "Pump readings", render: () => <BusinessLedger {...props} view="pumps" /> },
+        { label: "Reports", render: () => <Reports path={path} staff={data.staff} module="Fuel" /> },
       ]} />}
       {section === "staff" && <ModuleTabs tabs={[
         { label: "Attendance", render: () => <Staff {...props} /> },
-        { label: "Reports", render: () => <Reports path={path} staff={props.workspace.staff} mode="staff" /> },
+        { label: "Reports", render: () => <Reports path={path} staff={data.staff} mode="staff" /> },
       ]} />}
       {section === "finance" && <ModuleTabs tabs={[
         { label: "Overview", render: () => <Finance path={path} refresh={refresh} /> },
-        { label: "Reports", render: () => <Reports path={path} staff={props.workspace.staff} mode="finance" /> },
+        { label: "Fleet clients", render: () => <BusinessLedger {...props} view="clients" /> },
+        { label: "Customer invoices", render: () => <BusinessLedger {...props} view="invoices" station={station?.name} /> },
+        { label: "Client payments", render: () => <BusinessLedger {...props} view="payments" /> },
+        { label: "Reports", render: () => <Reports path={path} staff={data.staff} mode="finance" /> },
+        { label: "Daily collections", render: () => <BusinessLedger {...props} view="report" /> },
       ]} />}
-      {section === "reports" && <Reports path={path} staff={props.workspace.staff} />}
-      {sectionModules[section] && <StationTrade module={sectionModules[section]} stock={props.workspace.stock} path={path} refresh={refresh} />}
+      {section === "reports" && <ModuleTabs tabs={[
+        { label: "Sales & operations", render: () => <Reports path={path} staff={props.workspace.staff} /> },
+        { label: "Daily client payments", render: () => <BusinessLedger {...props} view="report" /> },
+      ]} />}
+      {section === "inventory" && <ModuleTabs scope="inventory" tabs={[
+        { label: "All dry stock", render: () => <StockCatalogue module="Inventory" stock={data.stock} path={path} refresh={refresh} /> },
+        ...workTabs("Inventory", { path, stock: data.stock, staff: data.staff, refresh, admin: list.data?.admin }),
+        { label: "All movements", render: () => <Panel title="Stock movements across modules">
+          <History path={path} module="all" refresh={refresh} group="movements" />
+        </Panel> },
+        { label: "Wet stock", render: () => <BusinessLedger {...props} view="tanks" /> },
+        { label: "Reports", render: () => <Reports path={path} module="Inventory" /> },
+      ]} />}
+      {section === "automotive" && <StationTrade key={service.id} {...props} module={service.module} stock={data.stock} staff={data.staff} />}
+      {section !== "automotive" && section !== "inventory" && sectionModules[section] && <StationTrade module={sectionModules[section]} stock={props.workspace.stock} staff={props.workspace.staff} path={path} refresh={refresh} />}
     </div>}
   </ModulePageShell>;
 }

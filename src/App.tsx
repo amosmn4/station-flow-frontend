@@ -36,7 +36,7 @@ function RequireAuth() {
   return <AppLayout />;
 }
 
-const bookmarks = [...navigation.map(item => item.section), "locations"];
+const bookmarks = [...navigation.map(item => item.section), "locations", "carwash", "lubricants"];
 
 export default function App() {
   return <ThemeProvider><QueryClientProvider client={queryClient}><TooltipProvider>
