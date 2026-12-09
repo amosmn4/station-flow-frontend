@@ -9,7 +9,7 @@ import { useAppPaths } from "@/hooks/useAppPaths";
 import { useSession } from "@/data/sessionStore";
 import { Choice, DataTable, Empty, Field, Form, ModuleTabs, Panel, RowAction, errorMessage } from "@/components/station/StationControls";
 import { RecordActions } from "@/components/station/RecordActions";
-import { Fuel, Pumps, Staff } from "@/components/station/FuelStaff";
+import { Fuel, FuelSales, Pumps, Staff } from "@/components/station/FuelStaff";
 import { Finance, Reports } from "@/components/station/StationReports";
 import { BusinessLedger } from "@/components/station/BusinessLedger";
 import { StationDashboard } from "@/components/station/StationDashboard";
@@ -139,6 +139,7 @@ export default function StationOperationsPage() {
       {section === "" && <StationDashboard workspace={data} path={path} base={base} admin={!!list.data?.admin} />}
       {section === "fuel" && <ModuleTabs scope="fuel" tabs={[
         { label: "Shifts", render: () => <Fuel {...props} /> },
+        { label: "Sales", render: () => <FuelSales {...props} /> },
         { label: "Pumps", render: () => <Pumps {...props} /> },
         { label: "Pump readings", render: () => <BusinessLedger {...props} view="pumps" /> },
         { label: "Reports", render: () => <Reports path={path} staff={data.staff} module="Fuel" /> },

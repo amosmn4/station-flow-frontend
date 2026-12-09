@@ -39,7 +39,7 @@ export function Export<T>({ name, rows, columns }: { name: string; rows: T[]; co
   </Button>;
 }
 
-const shiftColumns: ExportColumn<Shift>[] = [
+export const shiftColumns: ExportColumn<Shift>[] = [
   { label: "Pump", value: shift => shift.pumpName },
   { label: "Fuel", value: shift => shift.fuelType },
   { label: "Staff", value: shift => shift.staffName },

@@ -1,11 +1,13 @@
 import { useState } from "react";
 import { Link } from "react-router-dom";
+import { useQuery } from "@tanstack/react-query";
+import { Export, shiftColumns } from "./StationReports";
 import { Button } from "@/components/ui/button";
 import { RecordActions } from "./RecordActions";
 import { CsvImport, InvoiceForm } from "./BusinessLedger";
 import { toast } from "sonner";
-import { Choice, DataTable, Field, Form, NamedOptions, Panel, Totals, VarianceCell, errorMessage } from "./StationControls";
-import { dateTime, money, pendingShift, shiftStatus, today, variance, write, type Shift, type Staff as StaffMember, type Workspace } from "./operations";
+import { Choice, DataTable, Empty, Field, Form, NamedOptions, Panel, Totals, VarianceCell, errorMessage } from "./StationControls";
+import { dateTime, money, pendingShift, read, shiftStatus, today, variance, write, type Shift, type Staff as StaffMember, type Workspace } from "./operations";
 
 type Props = { workspace: Workspace; path: string; base: string; station?: string; refresh: () => Promise<unknown> };
 
@@ -104,6 +106,50 @@ export function Fuel({ workspace, path, base, station, refresh }: Props) {
         }))} />
     </Panel>
   </div>;
+}
+
+export function FuelSales({ workspace, path }: Props) {
+  const [filters, setFilters] = useState({ from: today(), to: today(), pumpId: "", fuelType: "" });
+  const [shiftId, setShiftId] = useState("");
+  const query = new URLSearchParams(Object.entries(filters).filter(([, value]) => value));
+  const sales = useQuery({ queryKey: ["operations", path, "fuel-sales", filters],
+    queryFn: () => read<Shift[]>(`${path}/fuel-sales?${query}`) });
+  const all = sales.data ?? [];
+  const rows = shiftId ? all.filter(shift => shift.id === shiftId) : all;
+  const closed = rows.filter(shift => shift.expected != null);
+  const sum = (pick: (shift: Shift) => number | null | undefined) => closed.reduce((total, shift) => total + (pick(shift) ?? 0), 0);
+  const gross = sum(shift => shift.expected);
+  const discount = sum(shift => shift.discount);
+  const litres = sum(shift => shift.millilitres) / 1000;
+  const tendered = sum(shift => shift.cash) + sum(shift => shift.mpesa) + sum(shift => shift.card) + sum(shift => shift.credit);
+  const update = (key: keyof typeof filters) => (value: string) => { setFilters({ ...filters, [key]: value }); setShiftId(""); };
+
+  return <Panel title="Fuel sales" actions={<Export name={`fuel-sales-${filters.from || "all"}-${filters.to || "all"}`} columns={shiftColumns} rows={rows} />}>
+    <div className="space-y-4">
+      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
+        <Field label="From" type="date" value={filters.from} max={filters.to || undefined} onChange={event => update("from")(event.target.value)} />
+        <Field label="To" type="date" value={filters.to} min={filters.from || undefined} onChange={event => update("to")(event.target.value)} />
+        <Choice label="Pump" optional value={filters.pumpId} onChange={update("pumpId")}
+          options={[{ id: "", name: "All pumps" }, ...workspace.pumps.map(pump => ({ id: pump.id, name: `${pump.name} · ${pump.fuelType}` }))]} />
+        <Choice label="Fuel type" optional value={filters.fuelType} onChange={update("fuelType")}
+          options={[{ id: "", name: "All fuel types" }, ...NamedOptions(["Diesel", "Petrol", "Kerosene"])]} />
+        <Choice label="Shift" optional value={shiftId} onChange={setShiftId}
+          options={[{ id: "", name: "All shifts" }, ...all.map(shift => ({ id: shift.id, name: `${shift.pumpName} · ${shift.staffName} · ${dateTime(shift.openedAt)}` }))]} />
+      </div>
+      {sales.isFetching && <Empty>Loading fuel sales…</Empty>}
+      {sales.error && <p role="alert" className="text-sm text-destructive">{errorMessage(sales.error)}</p>}
+      {sales.data && <>
+        <p className="text-sm text-muted-foreground">{rows.length} shift{rows.length === 1 ? "" : "s"} · {litres.toLocaleString("en-KE", { maximumFractionDigits: 3 })} litres sold · open shifts are listed but not totalled</p>
+        <Totals values={[["Gross sales", gross], ["Discounts", discount], ["Net sales", gross - discount], ["Cash", sum(shift => shift.cash)],
+          ["M-Pesa", sum(shift => shift.mpesa)], ["Card", sum(shift => shift.card)], ["Credit (invoiced)", sum(shift => shift.credit)], ["Variance", tendered - (gross - discount)]]} />
+        <DataTable alwaysPaginate empty="No fuel sales match these filters." headings={["Business date", "Pump", "Fuel", "Staff", "Litres", "Price / L", "Net sales", "Variance", "Status"]}
+          rows={rows.map(shift => ({ id: shift.id, cells: [shift.saleDay ?? dateTime(shift.endedAt ?? shift.openedAt), shift.pumpName, shift.fuelType, shift.staffName,
+            shift.millilitres == null ? "—" : shift.millilitres / 1000, money(shift.price),
+            shift.expected == null ? "—" : money(shift.expected - (shift.discount ?? 0)),
+            shift.expected == null ? "—" : <VarianceCell value={variance(shift)} />, shiftStatus(shift)] }))} />
+      </>}
+    </div>
+  </Panel>;
 }
 
 export function Pumps({ workspace, path, refresh }: Props) {
