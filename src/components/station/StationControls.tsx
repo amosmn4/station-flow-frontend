@@ -21,14 +21,14 @@ export function Field({ label, ...props }: InputHTMLAttributes<HTMLInputElement>
   return <div className="space-y-2"><Label htmlFor={id}>{label}</Label><Input id={id} {...props} /></div>;
 }
 
-export function Choice({ label, options, name, value, onChange, placeholder, optional = false }: {
+export function Choice({ label, options, name, value, defaultValue, onChange, placeholder, optional = false }: {
   label: string; name?: string; options: { id: string; name: string }[];
-  value?: string; onChange?: (value: string) => void; placeholder?: string; optional?: boolean;
+  value?: string; defaultValue?: string; onChange?: (value: string) => void; placeholder?: string; optional?: boolean;
 }) {
   const id = useId();
   return <div className="space-y-2">
     <Label htmlFor={id}>{label}</Label>
-    <select id={id} className={selectClass} name={name} required={!optional} value={value} onChange={event => onChange?.(event.target.value)}>
+    <select id={id} className={selectClass} name={name} required={!optional} value={value} defaultValue={defaultValue} onChange={event => onChange?.(event.target.value)}>
       {placeholder && <option value="">{placeholder}</option>}
       {options.map(option => <option value={option.id} key={option.id}>{option.name}</option>)}
     </select>
@@ -139,7 +139,7 @@ export function DataTable({ headings, rows, empty, alwaysPaginate, stockColumn }
     </div>}
     <TableRows headings={headings} rows={filtered.slice((current - 1) * limit, current * limit)}
       empty={rows.length ? "No matching records." : empty} />
-    {(alwaysPaginate || rows.length > 10) && <Pager total={filtered.length} page={current} size={limit} onPage={setPage}
+    {(alwaysPaginate || rows.length > 0) && <Pager total={filtered.length} page={current} size={limit} onPage={setPage}
       onSize={value => { setSize(value); setPage(1); }} />}
   </div>;
 }
@@ -201,6 +201,23 @@ export function Totals({ values }: { values: [string, number][] }) {
 }
 
 export const NamedOptions = (values: readonly string[]) => values.map(name => ({ id: name, name }));
+
+export type FilterSpec = { key: string; label: string; all?: string; options?: { id: string; name: string }[] };
+export function FilterBar({ specs, values, onChange }: {
+  specs: FilterSpec[]; values: Record<string, string>; onChange: (values: Record<string, string>) => void;
+}) {
+  const set = (key: string, value: string) => onChange({ ...values, [key]: value });
+  const active = specs.some(spec => values[spec.key]);
+  return <div className="mb-3 flex flex-wrap items-end gap-3">
+    {specs.map(spec => spec.options
+      ? <div key={spec.key} className="w-auto min-w-[9rem] max-w-[14rem]"><Choice label={spec.label} optional value={values[spec.key] ?? ""}
+          onChange={value => set(spec.key, value)} options={[{ id: "", name: spec.all ?? "All" }, ...spec.options]} /></div>
+      : <div key={spec.key} className="w-40"><Field label={spec.label} type="date" value={values[spec.key] ?? ""}
+          min={spec.key === "to" ? values.from || undefined : undefined} max={spec.key === "from" ? values.to || undefined : undefined}
+          onChange={event => set(spec.key, event.target.value)} /></div>)}
+    {active && <Button variant="ghost" size="sm" onClick={() => onChange(Object.fromEntries(specs.map(spec => [spec.key, ""])))}>Clear filters</Button>}
+  </div>;
+}
 
 
 export function VarianceCell({ value, format = money }: { value: number; format?: (value: number) => string }) {

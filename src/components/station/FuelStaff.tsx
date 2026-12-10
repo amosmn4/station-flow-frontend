@@ -6,8 +6,8 @@ import { Button } from "@/components/ui/button";
 import { RecordActions } from "./RecordActions";
 import { CsvImport, InvoiceForm } from "./BusinessLedger";
 import { toast } from "sonner";
-import { Choice, DataTable, Empty, Field, Form, NamedOptions, Panel, Totals, VarianceCell, errorMessage } from "./StationControls";
-import { dateTime, money, pendingShift, read, shiftStatus, today, variance, write, type Shift, type Staff as StaffMember, type Workspace } from "./operations";
+import { Choice, DataTable, Empty, Field, FilterBar, Form, NamedOptions, Pager, Panel, TableRows, Totals, VarianceCell, errorMessage } from "./StationControls";
+import { dateTime, money, pendingShift, read, shiftStatus, staffFor, staffModules, today, variance, write, type Clock, type Shift, type Staff as StaffMember, type Workspace } from "./operations";
 
 type Props = { workspace: Workspace; path: string; base: string; station?: string; refresh: () => Promise<unknown> };
 
@@ -57,12 +57,16 @@ function CloseShift({ shift, path, refresh }: { shift: Shift; path: string; refr
 
 export function Fuel({ workspace, path, base, station, refresh }: Props) {
   const [employeeId, setEmployeeId] = useState("");
-  const { pumps, staff, shifts } = workspace;
+  const { pumps, shifts } = workspace;
+  const staff = staffFor(workspace.staff, "Fuel");
   const assignment = staff.find(person => person.id === employeeId)?.pumpIds ?? [];
   const occupied = new Set(shifts.filter(shift => !shift.endedAt).map(shift => shift.pumpId));
   const availablePumps = pumps.filter(pump => !occupied.has(pump.id) && (!assignment.length || assignment.includes(pump.id)));
   const pending = shifts.filter(pendingShift);
-  const ordered = [...shifts].sort((a, b) => Number(pendingShift(b)) - Number(pendingShift(a)));
+  const [filter, setFilter] = useState<Record<string, string>>({});
+  const ordered = [...shifts].sort((a, b) => Number(pendingShift(b)) - Number(pendingShift(a))).filter(shift =>
+    (!filter.pumpId || shift.pumpId === filter.pumpId) && (!filter.fuelType || shift.fuelType === filter.fuelType) &&
+    (!filter.employeeId || shift.employeeId === filter.employeeId) && (!filter.status || shiftStatus(shift) === filter.status));
   const canOpen = pumps.some(pump => !occupied.has(pump.id)) && !!staff.length && !pending.length;
   return <div className="space-y-5">
     {pending.length > 0 && <p className="rounded-lg border border-destructive/40 bg-destructive/10 p-3 text-sm" role="status">
@@ -88,11 +92,17 @@ export function Fuel({ workspace, path, base, station, refresh }: Props) {
     </>}>
       {(!pumps.length || !staff.length) && <p className="mb-3 text-sm text-muted-foreground">
         <Link className="underline" to={`${base}/fuel?fuel=Pumps`}>Add a pump</Link> and
-        {" "}<Link className="underline" to={`${base}/staff`}>add a staff member</Link> to open a shift.
+        {" "}<Link className="underline" to={`${base}/staff`}>add a Fuel staff member</Link> to open a shift.
       </p>}
       {pumps.length > 0 && pumps.every(pump => occupied.has(pump.id)) && <p className="mb-3 text-sm text-muted-foreground">All pumps have an active shift.</p>}
+      {shifts.length > 0 && <FilterBar values={filter} onChange={setFilter} specs={[
+        { key: "pumpId", label: "Pump", all: "All pumps", options: pumps.map(pump => ({ id: pump.id, name: pump.name })) },
+        { key: "fuelType", label: "Fuel type", all: "All fuel types", options: NamedOptions(["Diesel", "Petrol", "Kerosene"]) },
+        { key: "employeeId", label: "Staff", all: "All staff", options: staff },
+        { key: "status", label: "Status", all: "All statuses", options: NamedOptions(["Open", "Variance pending"]) },
+      ]} />}
       <DataTable headings={["Pump", "Staff", "Status", "Variance", "Action"]}
-        empty="No open shifts or pending variances." rows={ordered.map(shift => ({
+        empty={shifts.length ? "No shifts match these filters." : "No open shifts or pending variances."} rows={ordered.map(shift => ({
           id: shift.id, cells: [shift.pumpName + " · " + shift.fuelType, shift.staffName, shiftStatus(shift), pendingShift(shift) ? <VarianceCell value={variance(shift)} /> : "—",
             <div id={"shift-" + shift.id} className="flex flex-wrap gap-1">
               <CloseShift key={shift.submittedAt ?? shift.id} shift={shift} path={path} refresh={refresh} />
@@ -126,15 +136,15 @@ export function FuelSales({ workspace, path }: Props) {
 
   return <Panel title="Fuel sales" actions={<Export name={`fuel-sales-${filters.from || "all"}-${filters.to || "all"}`} columns={shiftColumns} rows={rows} />}>
     <div className="space-y-4">
-      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
-        <Field label="From" type="date" value={filters.from} max={filters.to || undefined} onChange={event => update("from")(event.target.value)} />
-        <Field label="To" type="date" value={filters.to} min={filters.from || undefined} onChange={event => update("to")(event.target.value)} />
-        <Choice label="Pump" optional value={filters.pumpId} onChange={update("pumpId")}
-          options={[{ id: "", name: "All pumps" }, ...workspace.pumps.map(pump => ({ id: pump.id, name: `${pump.name} · ${pump.fuelType}` }))]} />
-        <Choice label="Fuel type" optional value={filters.fuelType} onChange={update("fuelType")}
-          options={[{ id: "", name: "All fuel types" }, ...NamedOptions(["Diesel", "Petrol", "Kerosene"])]} />
-        <Choice label="Shift" optional value={shiftId} onChange={setShiftId}
-          options={[{ id: "", name: "All shifts" }, ...all.map(shift => ({ id: shift.id, name: `${shift.pumpName} · ${shift.staffName} · ${dateTime(shift.openedAt)}` }))]} />
+      <div className="flex flex-wrap items-end gap-3">
+        <div className="w-40"><Field label="From" type="date" value={filters.from} max={filters.to || undefined} onChange={event => update("from")(event.target.value)} /></div>
+        <div className="w-40"><Field label="To" type="date" value={filters.to} min={filters.from || undefined} onChange={event => update("to")(event.target.value)} /></div>
+        <div className="w-auto min-w-[9rem] max-w-[14rem]"><Choice label="Pump" optional value={filters.pumpId} onChange={update("pumpId")}
+          options={[{ id: "", name: "All pumps" }, ...workspace.pumps.map(pump => ({ id: pump.id, name: `${pump.name} · ${pump.fuelType}` }))]} /></div>
+        <div className="w-auto min-w-[9rem]"><Choice label="Fuel type" optional value={filters.fuelType} onChange={update("fuelType")}
+          options={[{ id: "", name: "All fuel types" }, ...NamedOptions(["Diesel", "Petrol", "Kerosene"])]} /></div>
+        <div className="w-auto min-w-[9rem] max-w-[20rem]"><Choice label="Shift" optional value={shiftId} onChange={setShiftId}
+          options={[{ id: "", name: "All shifts" }, ...all.map(shift => ({ id: shift.id, name: `${shift.pumpName} · ${shift.staffName} · ${dateTime(shift.openedAt)}` }))]} /></div>
       </div>
       {sales.isFetching && <Empty>Loading fuel sales…</Empty>}
       {sales.error && <p role="alert" className="text-sm text-destructive">{errorMessage(sales.error)}</p>}
@@ -165,14 +175,66 @@ export function Pumps({ workspace, path, refresh }: Props) {
   </Panel>;
 }
 
-export function Staff({ workspace, path, base, refresh }: Props) {
+function hoursBetween(start: string, end?: string | null) {
+  const hours = ((end ? new Date(end).getTime() : Date.now()) - new Date(start).getTime()) / 3600000;
+  return `${Math.floor(hours)}h ${String(Math.round((hours % 1) * 60)).padStart(2, "0")}m`;
+}
+
+function StaffFields({ person }: { person?: StaffMember }) {
+  return <>
+    <Field label="Full name" name="name" required maxLength={120} defaultValue={person?.name} />
+    <Choice label="Works in" name="module" options={NamedOptions(staffModules)} defaultValue={person?.module ?? "Fuel"} />
+    <Field label="Phone (optional)" name="phone" type="tel" maxLength={60} defaultValue={person?.phone ?? ""} />
+    <p className="sm:col-span-2 text-sm text-muted-foreground">Staff appear only in the module they work in. Only Fuel staff can open pump shifts.</p>
+  </>;
+}
+
+export function Staff({ workspace, path, refresh }: Props) {
+  const [module, setModule] = useState("");
+  const { staff, clocks, shifts, pumps } = workspace;
+  const rows = staff.filter(person => !module || (person.module ?? "Fuel") === module);
+  return <Panel title="Staff" actions={<Form label="Add staff" success="Staff member added."
+    onSave={async fields => { await write(`${path}/staff`, fields); await refresh(); }}><StaffFields /></Form>}>
+    <div className="mb-3 w-48"><Choice label="Module" optional value={module} onChange={setModule}
+      options={[{ id: "", name: "All modules" }, ...NamedOptions(staffModules)]} /></div>
+    <DataTable empty="Add your first staff member." headings={["Name", "Module", "Phone", "Assigned pumps", "Now", "Action"]}
+      rows={rows.map(person => {
+        const fuel = (person.module ?? "Fuel") === "Fuel";
+        const shift = shifts.find(item => item.employeeId === person.id && !item.endedAt);
+        const clock = clocks.find(entry => entry.employeeId === person.id);
+        return { id: person.id, cells: [person.name, person.module ?? "Fuel", person.phone || "—",
+          fuel ? pumps.filter(pump => person.pumpIds?.includes(pump.id)).map(pump => pump.name).join(", ") || "Any pump" : "—",
+          shift ? `On shift · ${shift.pumpName}` : clock ? `Clocked in ${dateTime(clock.clockIn)}` : "Off duty",
+          <div className="flex flex-wrap items-center gap-1">
+            <Form rowAction="edit" trigger={`Edit ${person.name}`} label="Save changes" success="Staff member updated."
+              onSave={async fields => { await write(`${path}/maintain/staff/${person.id}/edit`, fields); await refresh(); }}>
+              <StaffFields person={person} />
+            </Form>
+            {fuel && <PumpAssignment key={`${person.id}:${person.pumpIds?.join(",")}`} person={person} pumps={pumps} path={path} refresh={refresh} />}
+            <RecordActions path={path} kind="staff" id={person.id} title={person.name} refresh={refresh} />
+          </div>] };
+      })} />
+  </Panel>;
+}
+
+export function Attendance({ workspace, path, base, refresh }: Props) {
   const [busy, setBusy] = useState<string | null>(null);
-  async function clock(employeeId: string, action: "in" | "out") {
+  const [filters, setFilters] = useState({ from: today(), to: today(), employeeId: "", module: "" });
+  const [page, setPage] = useState(1);
+  const [size, setSize] = useState("20");
+  const query = new URLSearchParams({ ...Object.fromEntries(Object.entries(filters).filter(([, value]) => value)), page: String(page), size });
+  const history = useQuery({ queryKey: ["operations", path, "clocks", query.toString()],
+    queryFn: () => read<{ rows: Clock[]; total: number }>(`${path}/clocks?${query}`) });
+  const onDuty = new Set(workspace.clocks.map(entry => entry.employeeId));
+  const offDuty = workspace.staff.filter(person => !onDuty.has(person.id));
+  const moduleOf = (id: string) => workspace.staff.find(person => person.id === id)?.module ?? "Fuel";
+  const update = (key: keyof typeof filters) => (value: string) => { setFilters({ ...filters, [key]: value }); setPage(1); };
+  async function clockOut(employeeId: string) {
     setBusy(employeeId);
     try {
-      await write(`${path}/clock`, { employeeId, action });
-      await refresh();
-      toast.success(action === "in" ? "Staff member clocked in." : "Staff member clocked out.");
+      await write(`${path}/clock`, { employeeId, action: "out" });
+      await Promise.all([refresh(), history.refetch()]);
+      toast.success("Staff member clocked out.");
     } catch (error) {
       toast.error(errorMessage(error));
     } finally {
@@ -180,20 +242,39 @@ export function Staff({ workspace, path, base, refresh }: Props) {
     }
   }
   return <div className="space-y-5">
-    <Panel title="Attendance" actions={
-      <Form label="Add staff" success="Staff member added." onSave={async fields => { await write(`${path}/staff`, fields); await refresh(); }}>
-        <Field label="Full name" name="name" required maxLength={120} />
-      </Form>
-    }>
-      <DataTable headings={["Staff member", "Assigned pumps", "Status", "Clocked in", "Action", "Pump assignment", "Manage"]} rows={workspace.staff.map(person => {
-        const active = workspace.clocks.find(entry => entry.employeeId === person.id);
-        return { id: person.id, cells: [person.name, workspace.pumps.filter(pump => person.pumpIds?.includes(pump.id)).map(pump => pump.name).join(", ") || "Any pump", active ? "Clocked in" : "Clocked out", dateTime(active?.clockIn),
-          active?.fuelShiftId ? <Button asChild variant="outline" size="sm"><Link to={`${base}/fuel`}>Go to fuel shift</Link></Button>
-            : <Button variant="outline" size="sm" disabled={busy !== null} onClick={() => clock(person.id, active ? "out" : "in")}>
-                {active ? "Clock out" : "Clock in"}
-              </Button>,
-          <PumpAssignment key={`${person.id}:${person.pumpIds?.join(",")}`} person={person} pumps={workspace.pumps} path={path} refresh={refresh} />, <RecordActions path={path} kind="staff" id={person.id} title={person.name} refresh={refresh} fields={{ name: person.name }} />] };
-      })} empty="Add a staff member to record attendance." />
+    <Panel title={`On duty now (${workspace.clocks.length})`} actions={<Form label="Clock in" disabled={!offDuty.length} success="Staff member clocked in."
+      onSave={async fields => { await write(`${path}/clock`, { employeeId: fields.employeeId, action: "in" }); await Promise.all([refresh(), history.refetch()]); }}>
+      <Choice label="Staff member" name="employeeId" placeholder="Select staff member"
+        options={offDuty.map(person => ({ id: person.id, name: `${person.name} · ${person.module ?? "Fuel"}` }))} />
+      <p className="sm:col-span-2 text-sm text-muted-foreground">Fuel staff are clocked in automatically when a pump shift opens and clocked out when it is reconciled.</p>
+    </Form>}>
+      <DataTable empty="Nobody is clocked in." headings={["Staff member", "Module", "Clocked in", "Time on duty", "Fuel shift", "Action"]}
+        rows={workspace.clocks.map(entry => {
+          const shift = workspace.shifts.find(item => item.id === entry.fuelShiftId);
+          return { id: entry.id, cells: [entry.staffName, moduleOf(entry.employeeId), dateTime(entry.clockIn), hoursBetween(entry.clockIn),
+            shift ? `${shift.pumpName} · ${shift.fuelType}` : "—",
+            entry.fuelShiftId ? <Button asChild variant="outline" size="sm"><Link to={`${base}/fuel`}>Go to fuel shift</Link></Button>
+              : <Button variant="outline" size="sm" disabled={busy !== null} onClick={() => clockOut(entry.employeeId)}>Clock out</Button>] };
+        })} />
+    </Panel>
+    <Panel title="Clock-in history">
+      <div className="mb-3 flex flex-wrap items-end gap-3">
+        <div className="w-40"><Field label="From" type="date" value={filters.from} max={filters.to || undefined} onChange={event => update("from")(event.target.value)} /></div>
+        <div className="w-40"><Field label="To" type="date" value={filters.to} min={filters.from || undefined} onChange={event => update("to")(event.target.value)} /></div>
+        <div className="w-auto min-w-[9rem]"><Choice label="Module" optional value={filters.module} onChange={update("module")}
+          options={[{ id: "", name: "All modules" }, ...NamedOptions(staffModules)]} /></div>
+        <div className="w-auto min-w-[9rem] max-w-[14rem]"><Choice label="Staff member" optional value={filters.employeeId} onChange={update("employeeId")}
+          options={[{ id: "", name: "All staff" }, ...workspace.staff.filter(person => !filters.module || (person.module ?? "Fuel") === filters.module)]} /></div>
+      </div>
+      {history.isFetching && <Empty>Loading attendance…</Empty>}
+      {history.error && <p role="alert" className="text-sm text-destructive">{errorMessage(history.error)}</p>}
+      {history.data && <div className="space-y-3">
+        <TableRows empty="No clock-ins in this period." headings={["Staff member", "Module", "Clocked in", "Clocked out", "Hours", "Fuel shift"]}
+          rows={history.data.rows.map(entry => ({ id: entry.id, cells: [entry.staffName, entry.employee?.module ?? "—", dateTime(entry.clockIn),
+            entry.clockOut ? dateTime(entry.clockOut) : "On duty", hoursBetween(entry.clockIn, entry.clockOut),
+            entry.shift ? `${entry.shift.pumpName} · ${entry.shift.fuelType}` : "—"] }))} />
+        <Pager total={history.data.total} page={page} size={Number(size)} onPage={setPage} onSize={value => { setSize(value); setPage(1); }} />
+      </div>}
     </Panel>
   </div>;
 }

@@ -7,7 +7,12 @@ export const sectionModules: Record<string, Module> = {
 };
 
 export type Station = { id: string; name: string; city: string | null };
-export type Staff = { id: string; name: string; pumpIds?: string[] };
+export type Staff = { id: string; name: string; pumpIds?: string[]; module?: StaffModule; phone?: string | null };
+export const staffModules = ["Fuel", "LPG", "Water", "Auto Services", "Inventory"] as const;
+export type StaffModule = typeof staffModules[number];
+export const staffModuleFor = (module: Module): StaffModule =>
+  module === "Car Wash" || module === "Lubricants" ? "Auto Services" : module;
+export const staffFor = (staff: Staff[], module: Module) => staff.filter(person => (person.module ?? "Fuel") === staffModuleFor(module));
 export type Manager = Staff & { email: string; homeLocation: string; status: string };
 export type Pump = { id: string; name: string; fuelType: string };
 export type Closeout = {
@@ -24,6 +29,7 @@ export type Shift = {
 };
 export type Clock = {
   id: string; employeeId: string; staffName: string; clockIn: string; clockOut: string | null; fuelShiftId: string | null;
+  employee?: { module: StaffModule }; shift?: { pumpName: string; fuelType: string } | null;
 };
 export type Stock = { id: string; name: string; module: Module; unit: string; quantity: number;
   sku?: string | null; category?: string | null; supplierId?: string | null; costPrice?: number | null;
@@ -31,7 +37,7 @@ export type Stock = { id: string; name: string; module: Module; unit: string; qu
 };
 export type Transaction = {
   id: string; module: Module; kind: "sale" | "expense" | "stock_in" | "stock_out" | "production"; description: string;
-  employeeId?: string | null; staffName?: string | null; discount?: number; card?: number; quantity: number | null; cash: number; mpesa: number; expense: number; recordedAt: string;
+  employeeId?: string | null; staffName?: string | null; discount?: number; workRecordId?: string | null; card?: number; quantity: number | null; cash: number; mpesa: number; expense: number; recordedAt: string;
 };
 export type StationList = { stations: Station[]; stationManagers: Manager[]; admin: boolean };
 export type Workspace = { pumps: Pump[]; staff: Staff[]; shifts: Shift[]; clocks: Clock[]; stock: Stock[] };

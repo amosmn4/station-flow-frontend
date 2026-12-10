@@ -3,8 +3,8 @@ import { ClipboardList, Droplets, Flame, Fuel, LayoutDashboard, MapPin, Package,
 export const overview = { section: "", label: "Overview", icon: LayoutDashboard };
 export const stationsPage = { section: "locations", label: "Stations", icon: MapPin };
 export const navigation = [
+  { section: "staff", label: "Staff", icon: Users, description: "Manage staff by module and record clock-in and clock-out." },
   { section: "fuel", label: "Fuel", icon: Fuel, description: "Add pumps, open shifts, and reconcile fuel sales." },
-  { section: "staff", label: "Staff", icon: Users, description: "Add staff and record clock-in and clock-out." },
   { section: "lpg", label: "LPG", icon: Flame, description: "Record cylinder sales and stock movements." },
   { section: "automotive", label: "Auto Services", icon: Wrench, description: "Manage garage services, car wash and lubricants." },
   { section: "water", label: "Water", icon: Droplets, description: "Record water stock and sales." },

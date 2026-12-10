@@ -9,13 +9,13 @@ import { useAppPaths } from "@/hooks/useAppPaths";
 import { useSession } from "@/data/sessionStore";
 import { Choice, DataTable, Empty, Field, Form, ModuleTabs, Panel, RowAction, errorMessage } from "@/components/station/StationControls";
 import { RecordActions } from "@/components/station/RecordActions";
-import { Fuel, FuelSales, Pumps, Staff } from "@/components/station/FuelStaff";
+import { Attendance, Fuel, FuelSales, Pumps, Staff } from "@/components/station/FuelStaff";
 import { Finance, Reports } from "@/components/station/StationReports";
 import { BusinessLedger } from "@/components/station/BusinessLedger";
 import { StationDashboard } from "@/components/station/StationDashboard";
 import { StockCatalogue, workTabs } from "@/components/station/StationWork";
-import { History, StationTrade } from "@/components/station/StationTrade";
-import { read, sectionModules, write, type StationList, type Workspace } from "@/components/station/operations";
+import { History, QuickEntry, StationTrade, hasQuickEntry } from "@/components/station/StationTrade";
+import { read, sectionModules, staffFor, write, type StationList, type Workspace } from "@/components/station/operations";
 import { autoServices, navigation, overview, stationsPage } from "@/components/station/navigation";
 
 function Setup({ data, onSelect, refresh, base, actionsOnly = false, selected = "", overviewActions = false }: {
@@ -117,11 +117,14 @@ export default function StationOperationsPage() {
   const props = data ? { workspace: data, path, base, refresh, station: station?.name } : null;
   const adminActions = list.data?.admin && (section === "locations" || !section);
   const hasStations = !!list.data?.stations.length;
+  const activityModule = section === "automotive" ? service.module : section === "inventory" ? "Inventory" : sectionModules[section];
   return <ModulePageShell title={section === "automotive" ? service.label : page.label} description={section === "locations" ? "Register stations and assign their managers." : station?.name ?? "Select a station"} icon={page.icon}
     actions={<>
       {list.data?.admin && section !== "locations" && hasStations && <Choice label="Viewing station" options={list.data.stations}
         placeholder="Select station" value={station?.id ?? ""} onChange={select} />}
       {adminActions && <Setup data={list.data} onSelect={select} refresh={refresh} base={base} selected={station?.id} overviewActions={!section} actionsOnly />}
+      {props && activityModule && hasQuickEntry(activityModule) && <QuickEntry key={activityModule} module={activityModule} stock={props.workspace.stock}
+        staff={staffFor(props.workspace.staff, activityModule)} path={path} refresh={refresh} />}
       {props && section === "fuel" && <>
         <Button size="sm" variant="brand" asChild><Link to={base + "/inventory?inventory=Wet+stock"}>Wet stock</Link></Button>
       </>}
@@ -142,10 +145,11 @@ export default function StationOperationsPage() {
         { label: "Sales", render: () => <FuelSales {...props} /> },
         { label: "Pumps", render: () => <Pumps {...props} /> },
         { label: "Pump readings", render: () => <BusinessLedger {...props} view="pumps" /> },
-        { label: "Reports", render: () => <Reports path={path} staff={data.staff} module="Fuel" /> },
+        { label: "Reports", render: () => <Reports path={path} staff={staffFor(data.staff, "Fuel")} pumps={data.pumps} module="Fuel" /> },
       ]} />}
-      {section === "staff" && <ModuleTabs tabs={[
-        { label: "Attendance", render: () => <Staff {...props} /> },
+      {section === "staff" && <ModuleTabs scope="staff" tabs={[
+        { label: "Staff", render: () => <Staff {...props} /> },
+        { label: "Attendance", render: () => <Attendance {...props} /> },
         { label: "Reports", render: () => <Reports path={path} staff={data.staff} mode="staff" /> },
       ]} />}
       {section === "finance" && <ModuleTabs tabs={[
@@ -157,20 +161,20 @@ export default function StationOperationsPage() {
         { label: "Daily collections", render: () => <BusinessLedger {...props} view="report" /> },
       ]} />}
       {section === "reports" && <ModuleTabs tabs={[
-        { label: "Sales & operations", render: () => <Reports path={path} staff={props.workspace.staff} /> },
+        { label: "Sales & operations", render: () => <Reports path={path} staff={props.workspace.staff} pumps={data.pumps} /> },
         { label: "Daily client payments", render: () => <BusinessLedger {...props} view="report" /> },
       ]} />}
       {section === "inventory" && <ModuleTabs scope="inventory" tabs={[
         { label: "All dry stock", render: () => <StockCatalogue module="Inventory" stock={data.stock} path={path} refresh={refresh} /> },
-        ...workTabs("Inventory", { path, stock: data.stock, staff: data.staff, refresh, admin: list.data?.admin }),
+        ...workTabs("Inventory", { path, stock: data.stock, staff: staffFor(data.staff, "Inventory"), refresh, admin: list.data?.admin }),
         { label: "All movements", render: () => <Panel title="Stock movements across modules">
           <History path={path} module="all" refresh={refresh} group="movements" />
         </Panel> },
         { label: "Wet stock", render: () => <BusinessLedger {...props} view="tanks" /> },
         { label: "Reports", render: () => <Reports path={path} module="Inventory" /> },
       ]} />}
-      {section === "automotive" && <StationTrade key={service.id} {...props} module={service.module} stock={data.stock} staff={data.staff} />}
-      {section !== "automotive" && section !== "inventory" && sectionModules[section] && <StationTrade module={sectionModules[section]} stock={props.workspace.stock} staff={props.workspace.staff} path={path} refresh={refresh} />}
+      {section === "automotive" && <StationTrade key={service.id} {...props} module={service.module} stock={data.stock} staff={staffFor(data.staff, service.module)} />}
+      {section !== "automotive" && section !== "inventory" && sectionModules[section] && <StationTrade module={sectionModules[section]} stock={props.workspace.stock} staff={staffFor(props.workspace.staff, sectionModules[section])} path={path} refresh={refresh} />}
     </div>}
   </ModulePageShell>;
 }

@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Dialog, DialogContent, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
-import { Choice, DataTable, Field, Form, NamedOptions, Panel, RowAction, VarianceCell, errorMessage } from "./StationControls";
+import { Choice, DataTable, Field, FilterBar, Form, NamedOptions, Panel, RowAction, VarianceCell, errorMessage } from "./StationControls";
 import { RecordActions } from "./RecordActions";
 import { money, read, today, write, type Module, type Staff, type Stock } from "./operations";
 import { workCatalog, type WorkKind } from "./workCatalog";
@@ -31,7 +31,7 @@ const calculated: Partial<Record<WorkKind, WorkField[]>> = {
   deliveries: [{ key: "variance", label: "Delivery variance (L)", type: "variance" }],
 };
 
-function useWork(path: string) {
+export function useWork(path: string) {
   return useQuery({ queryKey: ["operations", path, "work-records"], queryFn: () => read<WorkData>(path + "/work-records") });
 }
 
@@ -41,15 +41,43 @@ export function workTabs(module: Module, props: Props) {
   }));
 }
 
-function WorkList({ kind, path, stock, staff, admin, refresh }: Props & { kind: WorkKind }) {
-  const query = useWork(path);
-  const [status, setStatus] = useState("");
-  const spec: { label: string; status: string; fields: readonly WorkField[]; action?: string } = workCatalog[kind];
-  const location = `${path}/work-records/${kind}`;
-  const rows = (query.data?.rows ?? []).filter(row => row.kind === kind);
-  const fields = [...spec.fields, ...(calculated[kind] ?? [])];
-  const identity = kind === "cylinders" ? "Serial number" : "Reference";
+export const hints: Partial<Record<WorkKind, string>> = {
+  suppliers: "Companies you buy stock from. You can also add a supplier straight from any supplier dropdown.",
+  orders: "Optional. Record what you ordered so goods receipts can be checked against it.",
+  receipts: "Stock delivered by a supplier. Posting adds the quantity to stock.",
+  counts: "Physical count of an item. An administrator approves the difference before stock changes.",
+  cylinders: "Optional. Register individual cylinder serials only if you track cylinders one by one.",
+  refills: "Refilled cylinders received from your supplier. Posting adds full cylinders and, if selected, removes empties.",
+  exchanges: "A customer returns an empty cylinder and pays for gas. Posting removes one full and adds one empty.",
+  lpgOrders: "Cylinders taken on account by a fleet client. Posting removes stock and creates a credit invoice.",
+  jobs: "Open a job card when a vehicle arrives. Complete it with the actual labour and parts to record usage.",
+  servicePrices: "Your standard prices for garage services. Set these up first.",
+  quotes: "Price estimates given to customers before work starts.",
+  warranties: "Warranty given on completed work, with its expiry date.",
+  washPackages: "Your wash menu and prices. Set these up first.",
+  washQueue: "Vehicles waiting or being washed. Completing a wash records any supplies used.",
+  washBookings: "Appointments booked ahead of time.",
+  machines: "Water purification equipment. Production can only be posted against an operational machine.",
+  equipmentService: "Service and maintenance history for water equipment.",
+  waterProduction: "Litres produced. Posting adds the net litres to water stock.",
+  waterPackages: "Water sizes and prices.",
+  deliveries: "Bulk water loaded for delivery. Dispatching removes the litres from stock.",
+};
 
+function SupplierChoice({ field, options, defaultValue }: { field: WorkField; options: Staff[]; defaultValue: string }) {
+  const [value, setValue] = useState(defaultValue);
+  return <>
+    <Choice name={field.key} label={field.label} value={value} onChange={setValue} optional={field.optional}
+      placeholder={field.optional ? "None" : "Select supplier"} options={[...options, { id: "new", name: "+ Add new supplier" }]} />
+    {value === "new" && <>
+      <Field name="newSupplierName" label="New supplier name" required maxLength={120} />
+      <Field name="newSupplierPhone" label="Supplier phone (optional)" type="tel" maxLength={60} />
+    </>}
+  </>;
+}
+
+export function workFieldTools(kind: WorkKind, { stock, staff, data }: { stock: Stock[]; staff: Staff[]; data?: WorkData }) {
+  const spec: { label: string; status: string; fields: readonly WorkField[]; action?: string } = workCatalog[kind];
   function optionsFor(field: WorkField, activeOnly = true): Staff[] | undefined {
     if (field.options) return NamedOptions([...field.options]);
     if (field.type === "stock") return stock.filter(item => {
@@ -61,25 +89,18 @@ function WorkList({ kind, path, stock, staff, admin, refresh }: Props & { kind: 
       return true;
     }).map(item => ({ id: item.id, name: `${item.name} · ${item.quantity} ${item.unit}` }));
     if (field.type === "staff") return staff;
-    if (field.type === "client") return query.data?.clients ?? [];
+    if (field.type === "client") return data?.clients ?? [];
     if (Object.prototype.hasOwnProperty.call(workCatalog, field.type)) {
-      return (query.data?.rows ?? []).filter(row => row.kind === field.type)
+      return (data?.rows ?? []).filter(row => row.kind === field.type)
         .map(row => ({ id: row.id, name: row.details.name ? `${row.reference} · ${row.details.name}` : row.reference }));
     }
-  }
-
-  function display(row: WorkRow, field: WorkField) {
-    const value = row.details[field.key];
-    if (value == null) return "—";
-    if (field.type === "variance") return <VarianceCell value={Number(value)} format={String} />;
-    if (field.type === "money") return money(Math.round(Number(value) * 100));
-    return optionsFor(field, false)?.find(option => option.id === value)?.name ?? value;
   }
 
   function formFields(row?: WorkRow) {
     return spec.fields.filter(field => !(kind === "deliveries" && field.key === "delivered")).map(field => {
       const value = row?.details[field.key];
       const options = optionsFor(field);
+      if (field.type === "suppliers" && options) return <SupplierChoice key={field.key} field={field} options={options} defaultValue={String(value ?? "")} />;
       if (options) {
         const locked = kind === "cylinders" && (row?.details.lastExchange || row?.details.refillBatch) && ["stockId", "condition", "availability"].includes(field.key);
         return <Choice key={field.key} name={field.key} label={field.label} options={locked ? options.filter(option => option.id === value) : options}
@@ -90,8 +111,32 @@ function WorkList({ kind, path, stock, staff, admin, refresh }: Props & { kind: 
         required={!field.optional} maxLength={numeric ? undefined : 120}
         min={numeric ? field.type === "quantity" ? 1 : field.type === "decimal" ? 0.001 : 0 : undefined}
         step={field.type === "money" ? ".01" : field.type === "decimal" ? ".001" : numeric ? "1" : undefined}
-        defaultValue={value ?? (field.key === "date" ? today() : undefined)} />;
+        defaultValue={value ?? (field.key === "date" ? today() : field.key === "quantity" && kind === "exchanges" ? 1 : undefined)} />;
     });
+  }
+  return { spec, optionsFor, formFields };
+}
+
+export function ReferenceField({ kind }: { kind: WorkKind }) {
+  return <Field name="reference" label={kind === "cylinders" ? "Serial number (optional)" : "Reference (optional)"} maxLength={80}
+    placeholder="Generated automatically" />;
+}
+
+function WorkList({ kind, path, stock, staff, admin, refresh }: Props & { kind: WorkKind }) {
+  const query = useWork(path);
+  const [filter, setFilter] = useState<Record<string, string>>({});
+  const { spec, optionsFor, formFields } = workFieldTools(kind, { stock, staff, data: query.data });
+  const location = `${path}/work-records/${kind}`;
+  const rows = (query.data?.rows ?? []).filter(row => row.kind === kind);
+  const fields = [...spec.fields, ...(calculated[kind] ?? [])];
+  const identity = kind === "cylinders" ? "Serial number" : "Reference";
+
+  function display(row: WorkRow, field: WorkField) {
+    const value = row.details[field.key];
+    if (value == null) return "—";
+    if (field.type === "variance") return <VarianceCell value={Number(value)} format={String} />;
+    if (field.type === "money") return money(Math.round(Number(value) * 100));
+    return optionsFor(field, false)?.find(option => option.id === value)?.name ?? value;
   }
 
   async function save(url: string, values: Record<string, string>) {
@@ -100,16 +145,20 @@ function WorkList({ kind, path, stock, staff, admin, refresh }: Props & { kind: 
   }
 
   return <Panel title={spec.label} actions={<Form trigger="Add record" label="Save record" disabled={!query.isSuccess} onSave={values => save(location, values)}>
-    <Field name="reference" label={identity} required maxLength={80} />
+    <ReferenceField kind={kind} />
     {formFields()}
   </Form>}>
+    {hints[kind] && <p className="mb-3 text-sm text-muted-foreground">{hints[kind]}</p>}
     {query.isPending && <p>Loading records…</p>}
     {query.error && <p role="alert" className="text-destructive">{errorMessage(query.error)}</p>}
     {query.isSuccess && <>
-      <div className="mb-3 w-48"><Choice label="Status" value={status} onChange={setStatus} optional
-        placeholder="All statuses" options={NamedOptions([...new Set(rows.map(row => row.status))])} /></div>
+      <FilterBar values={filter} onChange={setFilter} specs={[
+        ...(spec.fields.some(field => field.key === "date") ? [{ key: "from", label: "From" }, { key: "to", label: "To" }] : []),
+        { key: "status", label: "Status", all: "All statuses", options: NamedOptions([...new Set(rows.map(row => row.status))]) },
+      ]} />
       <DataTable alwaysPaginate headings={[identity, "Status", ...fields.map(field => field.label), "Action"]}
-        rows={rows.filter(row => !status || row.status === status).map(row => {
+        rows={rows.filter(row => (!filter.status || row.status === filter.status) &&
+          (!filter.from || String(row.details.date ?? "") >= filter.from) && (!filter.to || String(row.details.date ?? "") <= filter.to)).map(row => {
           const detailUrl = `${location}/${row.id}`;
           return { id: row.id, cells: [row.reference, row.status, ...fields.map(field => display(row, field)),
             <div className="flex items-center gap-1">
@@ -164,7 +213,7 @@ export function StockCatalogue({ module, stock, path, refresh }: Omit<Props, "st
       {all && !item && <Choice label="Module" name="module" defaultValue="Inventory" options={NamedOptions(["Inventory", "LPG", "Water", "Auto Services", "Car Wash", "Lubricants"])} />}
       <Field name="name" label="Item name" required maxLength={120} defaultValue={item?.name} />
       <Field name="unit" label="Stock unit" required maxLength={30} defaultValue={item?.unit} placeholder="Pieces, cylinders or litres" />
-      <Choice name="supplierId" label="Supplier" options={suppliers} optional defaultValue={item?.supplierId ?? ""} placeholder="Select supplier" />
+      <SupplierChoice field={{ key: "supplierId", label: "Supplier", type: "suppliers", optional: true }} options={suppliers} defaultValue={item?.supplierId ?? ""} />
       {metadata.filter(field => all || module === "Lubricants" || !["grade", "packSize"].includes(field.name)).map(field => {
         const value = item?.[field.name];
         return <Field key={field.name} name={field.name} label={field.label} type={"step" in field ? "number" : "text"}
@@ -174,16 +223,25 @@ export function StockCatalogue({ module, stock, path, refresh }: Omit<Props, "st
     </>;
   }
   const showSpecs = all || module === "Lubricants";
+  const [filter, setFilter] = useState<Record<string, string>>({});
+  const shown = items.filter(item => (!filter.module || item.module === filter.module) && (!filter.category || item.category === filter.category) &&
+    (!filter.supplierId || item.supplierId === filter.supplierId) && (!filter.level || (item.quantity <= (item.reorderLevel ?? 0) ? "Reorder" : "Available") === filter.level));
   return <Panel title={all ? "Shared item register" : module === "Lubricants" ? "Lubricant products" : "Items and stock"}
     actions={<Form trigger="Add item" label="Save item" disabled={!query.isSuccess} onSave={async fields => {
       await write(path + "/stock", { module, ...fields });
       await refresh();
     }}>{catalogueFields()}</Form>}>
     {query.error && <p role="alert" className="text-destructive">{errorMessage(query.error)}</p>}
+    {items.length > 0 && <FilterBar values={filter} onChange={setFilter} specs={[
+      ...(all ? [{ key: "module", label: "Module", all: "All modules", options: NamedOptions([...new Set(items.map(item => item.module))]) }] : []),
+      { key: "category", label: "Category", all: "All categories", options: NamedOptions([...new Set(items.flatMap(item => item.category ? [item.category] : []))]) },
+      { key: "supplierId", label: "Supplier", all: "All suppliers", options: suppliers },
+      { key: "level", label: "Stock level", all: "All levels", options: NamedOptions(["Available", "Reorder"]) },
+    ]} />}
     <DataTable alwaysPaginate stockColumn={4}
       headings={["Item", module === "Lubricants" ? "Product code" : "SKU", "Module", "Unit", "On hand", "Category", "Supplier",
         "Unit cost", "Selling price", "Reorder level", "Stock level", ...(showSpecs ? ["Grade", "Pack size"] : []), "Action"]}
-      rows={items.map(item => ({
+      rows={shown.map(item => ({
         id: item.id, cells: [item.name, item.sku ?? "—", item.module, item.unit, item.quantity, item.category ?? "—",
           suppliers.find(supplier => supplier.id === item.supplierId)?.name ?? "—",
           item.costPrice == null ? "—" : money(item.costPrice), item.sellingPrice == null ? "—" : money(item.sellingPrice),
