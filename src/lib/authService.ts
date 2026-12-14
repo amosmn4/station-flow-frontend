@@ -18,8 +18,8 @@ export const authService = {
     setAccessToken(response.data.accessToken);
     return response;
   },
-  async logout() {
-    try { await api.post("/auth/logout"); }
+  async logout(reason: "idle" | "manual" = "manual") {
+    try { await api.post("/auth/logout", { reason }, { skipAuth: true }); }
     finally { setAccessToken(null); }
   },
   async getMe() {

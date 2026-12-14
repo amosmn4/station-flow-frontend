@@ -1,5 +1,11 @@
-import React, { createContext, useContext, useEffect, useState, useCallback } from "react";
+import React, { createContext, useContext, useEffect, useRef, useState, useCallback } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
+import { IdleWarning } from "./IdleWarning";
+import {
+  WARNING_MS, announceSignOut, clearActivity, idleExpired, idleRemaining, lastActivity, markActivity,
+  onSignOutElsewhere, rememberSignOutReason,
+} from "@/lib/sessionActivity";
 import { authService } from "@/lib/authService";
 import { sessionStore } from "@/data/sessionStore";
 import type { SessionUser } from "@/data/sessionStore";
@@ -39,15 +45,38 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [isLoading, setIsLoading] = useState(true);
   const [isLocked, setIsLocked] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [warning, setWarning] = useState(false);
+  const queryClient = useQueryClient();
+  const warningRef = useRef(false);
+  const lockedRef = useRef(false);
+  const endingRef = useRef(false);
+  useEffect(() => { warningRef.current = warning; }, [warning]);
+  useEffect(() => { lockedRef.current = isLocked; }, [isLocked]);
 
-  const handleLogout = useCallback(async (silent = false) => {
+  const handleLogout = useCallback(async (silent = false, reason: "idle" | "manual" = "manual", broadcast = true) => {
+    if (endingRef.current) return;
+    endingRef.current = true;
     if (!silent) {
-      try { await authService.logout(); } catch { /* best-effort */ }
+      try { await authService.logout(reason); } catch { /* best-effort */ }
     }
     setAccessToken(null);
     sessionStore.reset();
+    queryClient.clear();
+    clearActivity();
+    rememberSignOutReason(reason);
+    if (broadcast) announceSignOut(reason);
+    setWarning(false);
     setIsAuthenticated(false);
     setIsLocked(false);
+    endingRef.current = false;
+  }, [queryClient]);
+
+  const signOutIdle = useCallback(() => { handleLogout(false, "idle"); }, [handleLogout]);
+
+  const staySignedIn = useCallback(() => {
+    markActivity(true);
+    setWarning(false);
+    refreshAccessToken();
   }, []);
 
   const lock = useCallback(() => {
@@ -65,9 +94,37 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   // session must stay alive even while locked, or unlocking would fail).
   useEffect(() => {
     if (!isAuthenticated) return;
-    const id = setInterval(() => { refreshAccessToken(); }, PROACTIVE_REFRESH_MS);
+    const id = setInterval(() => { if (idleExpired()) signOutIdle(); else refreshAccessToken(); }, PROACTIVE_REFRESH_MS);
     return () => clearInterval(id);
-  }, [isAuthenticated]);
+  }, [isAuthenticated, signOutIdle]);
+
+  useEffect(() => {
+    if (!isAuthenticated) return;
+    const check = () => {
+      const remaining = idleRemaining();
+      if (remaining <= 0) signOutIdle();
+      else setWarning(remaining <= WARNING_MS);
+    };
+    const active = () => {
+      if (idleExpired()) signOutIdle();
+      else if (!warningRef.current && !lockedRef.current) markActivity();
+    };
+    const visible = () => { if (document.visibilityState === "visible") check(); };
+    const events: (keyof WindowEventMap)[] = ["mousemove", "mousedown", "keydown", "touchstart", "scroll", "wheel"];
+    events.forEach(e => window.addEventListener(e, active, { passive: true }));
+    window.addEventListener("focus", check);
+    document.addEventListener("visibilitychange", visible);
+    const id = setInterval(check, 15000);
+    check();
+    return () => {
+      clearInterval(id);
+      events.forEach(e => window.removeEventListener(e, active));
+      window.removeEventListener("focus", check);
+      document.removeEventListener("visibilitychange", visible);
+    };
+  }, [isAuthenticated, signOutIdle]);
+
+  useEffect(() => onSignOutElsewhere(reason => { handleLogout(true, reason, false); }), [handleLogout]);
 
   useEffect(() => {
     if (!isAuthenticated) return;
@@ -101,8 +158,15 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     async function restoreSession() {
       try {
+        if (lastActivity() && idleExpired()) {
+          await authService.logout("idle").catch(() => undefined);
+          clearActivity();
+          rememberSignOutReason("idle");
+          return;
+        }
         const refreshed = await refreshAccessToken();
         if (refreshed) {
+          markActivity(true);
           const user = await authService.getMe();
           sessionStore.setUser(user);
           setIsAuthenticated(true);
@@ -118,12 +182,16 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   // Listen for auth:logout events fired by the API client on unrecoverable 401
   useEffect(() => {
-    const handler = () => handleLogout(true);
+    const handler = (event: Event) => {
+      const reason = (event as CustomEvent<{ reason?: "idle" | "manual" }>).detail?.reason ?? "manual";
+      handleLogout(false, reason);
+    };
     window.addEventListener("auth:logout", handler);
     return () => window.removeEventListener("auth:logout", handler);
   }, [handleLogout]);
 
   const finishSession = useCallback(async (user: SessionUser) => {
+    markActivity(true);
     sessionStore.setUser(user);
     setIsAuthenticated(true);
   }, []);
@@ -155,6 +223,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       clearError: () => setError(null),
     }}>
       {children}
+      {isAuthenticated && warning && <IdleWarning onStay={staySignedIn} onSignOut={() => handleLogout(false, "manual")} />}
     </AuthContext.Provider>
   );
 }

@@ -7,7 +7,7 @@ import { toast } from "sonner";
 import { Download } from "lucide-react";
 import type { ExportColumn } from "@/lib/exportCsv";
 import { Choice, DataTable, Empty, Field, Form, NamedOptions, Panel, RowAction, TableRows, Totals, VarianceCell, errorMessage } from "./StationControls";
-import { dateTime, modules, money, pendingShift, read, shiftStatus, submitted, today, transactionLabel, variance, write,
+import { dateTime, modules, money, nozzleReadings, pendingShift, read, shiftPrices, shiftStatus, submitted, today, transactionLabel, variance, write,
   type Module, type Pump, type Report, type Shift, type Staff, type Transaction } from "./operations";
 
 export function monthDates(month: string) {
@@ -54,7 +54,8 @@ export const shiftColumns: ExportColumn<Shift>[] = [
   { label: "Reconciled", value: shift => dateTime(shift.reconciledAt) },
   { label: "Status", value: shiftStatus },
   { label: "Litres", value: shift => shift.millilitres === null ? null : shift.millilitres / 1000 },
-  { label: "Price / L (KES)", value: shift => shift.price / 100 },
+  { label: "Price / L (KES)", value: shift => shift.nozzles?.length ? shiftPrices(shift) : (shift.price ?? 0) / 100 },
+  { label: "Nozzle readings", value: shift => nozzleReadings(shift) || null },
   { label: "Business date", value: shift => shift.saleDay },
   { label: "Discount (KES)", value: shift => (shift.discount ?? 0) / 100 },
   { label: "Card (KES)", value: shift => (shift.card ?? 0) / 100 },
@@ -260,8 +261,12 @@ export function Reports({ path, staff = [], pumps = [], module, mode }: {
         {detail.isFetching && <Empty>Loading shift…</Empty>}
         {shift && <div className="space-y-3">
           <p className="text-sm text-muted-foreground">
-            Opened {dateTime(shift.openedAt)} · Planned end {dateTime(shift.plannedEnd)} · Reconciled {dateTime(shift.reconciledAt)} · {money(shift.price)}/L
+            Opened {dateTime(shift.openedAt)} · Planned end {dateTime(shift.plannedEnd)} · Reconciled {dateTime(shift.reconciledAt)} · {shiftPrices(shift)} per litre
           </p>
+          {!!shift.nozzles?.length && <TableRows headings={["Nozzle", "Fuel", "Price / L", "Opening (L)", "Closing (L)", "Litres", "Expected", "Meter note"]}
+            rows={shift.nozzles.map(line => ({ id: line.id, cells: [line.nozzleName, line.fuelType, money(line.price), line.meterOpening ?? "—",
+              line.meterClosing ?? "—", line.millilitres == null ? "—" : line.millilitres / 1000, line.expected == null ? "—" : money(line.expected),
+              line.gapNote ? `${line.gapNote} (expected ${line.expectedOpening})` : "—"] }))} />}
           <DataTable headings={["Recorded", "Litres", "Expected", "Cash", "M-Pesa", "Card", "Credit", "Discount", "Variance", "Correction reason"]}
             rows={(shift.closeouts ?? []).map(row => ({ id: row.id, cells: [dateTime(row.recordedAt), row.millilitres / 1000,
               money(row.expected), money(row.cash), money(row.mpesa), money(row.card ?? 0), money(row.credit ?? 0), money(row.discount ?? 0), <VarianceCell value={variance(row)} />, row.note ?? "—"] }))}

@@ -12,19 +12,19 @@ type Invoice = { id: string; client: { name: string }; reference: string; shiftI
   issuedAt: string; description: string; gross: number; discount: number; total: number; balance: number };
 type Payment = { id: string; reference: string; paidAt: string; method: string; amount: number;
   invoice: { reference: string; shiftId?: string; client: { name: string } } };
-type PumpReading = { id: string; day: string; pump: { name: string; fuelType: string }; opening: string; closing: string; litres: string };
+type PumpReading = { id: string; day: string; pump: { name: string; fuelType: string }; nozzle?: { name: string; fuelType: string } | null; opening: string; closing: string; litres: string };
 type TankReading = { id: string; day: string; tank: string; fuelType: string; litres: string; opening?: string; received?: string; dispensed?: string; expected?: string; variance?: string; note?: string };
 type Ledger = { clients: Client[]; invoices: Invoice[]; payments: Payment[]; pumps: PumpReading[]; tanks: TankReading[] };
 type Kind = keyof Ledger | "closeouts";
 type Props = { path: string; workspace: Workspace; refresh: () => Promise<unknown> };
 
 const templates: Record<Kind, string> = {
-  pumps: "pump,day,opening,closing",
+  pumps: "pump,nozzle,day,opening,closing",
   tanks: "tank,fuelType,day,litres,opening,received,dispensed,note",
   clients: "code,name,email,phone,vehicles",
   invoices: "clientCode,reference,shiftId,vehicle,description,gross,discount,day",
   payments: "invoiceReference,reference,method,amount,day",
-  closeouts: "shiftId,day,opening,closing,litres,cash,mpesa,card,discount,note",
+  closeouts: "shiftId,nozzle,day,opening,closing,litres,cash,mpesa,card,discount,note",
 };
 
 export function CsvImport({ kind, path, refresh }: Pick<Props, "path" | "refresh"> & { kind: Kind }) {
@@ -106,7 +106,7 @@ function InvoicePayment({ invoice, save }: { invoice: Invoice; save: (fields: Re
 
 function ReadingActions({ path, kind, row, refresh }: Pick<Props, "path" | "refresh"> & { kind: "pumps" | "tanks"; row: PumpReading | TankReading }) {
   const endpoint = `${path}/ledger/${kind}/${row.id}`;
-  const title = "pump" in row ? `${row.pump.name} · ${row.day}` : `${row.tank} · ${row.day}`;
+  const title = "pump" in row ? `${row.pump.name}${row.nozzle ? " " + row.nozzle.name : ""} · ${row.day}` : `${row.tank} · ${row.day}`;
   return <div className="flex gap-1">
     <Form rowAction="edit" trigger={`Edit reading ${title}`} label="Save reading" success="Reading updated."
       onSave={async fields => { await write(endpoint + "/edit", fields); await refresh(); }}>
@@ -141,6 +141,8 @@ export function BusinessLedger({ path, workspace, refresh, view, station = "Stat
   const [range, setRange] = useState({ from: daily ? today() : "", to: daily ? today() : "" });
   const [invoice, setInvoice] = useState<Invoice | null>(null);
   const [preview, setPreview] = useState(false);
+  const [readingPump, setReadingPump] = useState("");
+  const readingNozzles = workspace.pumps.find(pump => pump.name === readingPump)?.nozzles ?? [];
   const query = useQuery({ queryKey: ["operations", path, "ledger", range], enabled: !daily, placeholderData: keepPreviousData,
     queryFn: () => read<Ledger>(`${path}/ledger?${new URLSearchParams(range)}`) });
   const data = query.data;
@@ -157,7 +159,7 @@ export function BusinessLedger({ path, workspace, refresh, view, station = "Stat
   const dates = [{ key: "from", label: "From" }, { key: "to", label: "To" }];
   const specs = !data ? [] : {
     pumps: [...dates, { key: "pump", label: "Pump", all: "All pumps", options: unique(data.pumps.map(row => row.pump.name)) },
-      { key: "fuelType", label: "Fuel type", all: "All fuel types", options: unique(data.pumps.map(row => row.pump.fuelType)) }],
+      { key: "fuelType", label: "Fuel type", all: "All fuel types", options: unique(data.pumps.map(row => row.nozzle?.fuelType ?? row.pump.fuelType)) }],
     tanks: [...dates, { key: "tank", label: "Tank", all: "All tanks", options: unique(data.tanks.map(row => row.tank)) },
       { key: "fuelType", label: "Fuel type", all: "All fuel types", options: unique(data.tanks.map(row => row.fuelType)) }],
     invoices: [...dates, { key: "client", label: "Customer", all: "All customers", options: unique(data.invoices.map(row => row.client.name)) },
@@ -167,7 +169,7 @@ export function BusinessLedger({ path, workspace, refresh, view, station = "Stat
     clients: [], report: [],
   }[view];
   const match = (value: string | undefined, key: string) => !filter[key] || value === filter[key];
-  const pumpRows = (data?.pumps ?? []).filter(row => match(row.pump.name, "pump") && match(row.pump.fuelType, "fuelType"));
+  const pumpRows = (data?.pumps ?? []).filter(row => match(row.pump.name, "pump") && match(row.nozzle?.fuelType ?? row.pump.fuelType, "fuelType"));
   const tankRows = (data?.tanks ?? []).filter(row => match(row.tank, "tank") && match(row.fuelType, "fuelType"));
   const invoiceRows = (data?.invoices ?? []).filter(row => match(row.client.name, "client") && match(row.balance > 0 ? "Balance due" : "Paid", "status"));
   const paymentRows = daily ? savedPayments : (data?.payments ?? []).filter(row => match(row.invoice.client.name, "client") && match(row.method, "method"));
@@ -191,7 +193,10 @@ export function BusinessLedger({ path, workspace, refresh, view, station = "Stat
       </Form>}
       {view !== "report" && <CsvImport path={path} kind={view} refresh={refresh} />}
       {view === "pumps" && <Form trigger="Record pump readings" label="Save readings" onSave={save("pumps")} success="Pump readings saved.">
-        <Choice label="Pump" name="pump" options={workspace.pumps.map(pump => ({ id: pump.name, name: pump.name }))} placeholder="Choose pump" />
+        <Choice label="Pump" name="pump" options={workspace.pumps.map(pump => ({ id: pump.name, name: pump.name }))} placeholder="Choose pump"
+          value={readingPump} onChange={setReadingPump} />
+        <Choice key={readingPump} label="Nozzle" name="nozzle" placeholder="Choose nozzle"
+          options={readingNozzles.map(nozzle => ({ id: nozzle.name, name: `${nozzle.name} · ${nozzle.fuelType}` }))} />
         <Field label="Business date" name="day" type="date" defaultValue={today()} required />
         <Field label="Opening meter (L)" name="opening" type="number" min="0" step="0.001" required />
         <Field label="Closing meter (L)" name="closing" type="number" min="0" step="0.001" required />
@@ -228,8 +233,8 @@ export function BusinessLedger({ path, workspace, refresh, view, station = "Stat
     }} />}
     {query.isFetching && <p className="text-sm text-muted-foreground">Loading records…</p>}
     {query.error && <p role="alert" className="text-sm text-destructive">{errorMessage(query.error)}</p>}
-    {data && view === "pumps" && <DataTable headings={["Date", "Pump", "Fuel", "Opening (L)", "Closing (L)", "Dispensed (L)", "Action"]}
-      rows={pumpRows.map(row => ({ id: row.id, cells: [row.day, row.pump.name, row.pump.fuelType, row.opening, row.closing, row.litres,
+    {data && view === "pumps" && <DataTable headings={["Date", "Pump", "Nozzle", "Fuel", "Opening (L)", "Closing (L)", "Dispensed (L)", "Action"]}
+      rows={pumpRows.map(row => ({ id: row.id, cells: [row.day, row.pump.name, row.nozzle?.name ?? "—", row.nozzle?.fuelType ?? row.pump.fuelType, row.opening, row.closing, row.litres,
         <ReadingActions path={path} kind="pumps" row={row} refresh={reload} />] }))} />}
     {data && view === "tanks" && <DataTable headings={["Date", "Tank", "Fuel", "Opening (L)", "Received (L)", "Dispensed (L)", "Expected (L)", "Measured (L)", "Variance (L)", "Source", "Action"]}
       rows={tankRows.map(row => ({ id: row.id, cells: [row.day, row.tank, row.fuelType, row.opening ?? "—", row.received ?? "—", row.dispensed ?? "—", row.expected ?? "—", row.litres, row.variance == null ? "—" : <VarianceCell value={Number(row.variance)} format={value => value.toFixed(3) + " L"} />, row.note ?? "—",

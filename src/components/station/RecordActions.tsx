@@ -1,7 +1,7 @@
 import { Field, Form } from "./StationControls";
 import { write } from "./operations";
 
-type RecordKind = "station" | "manager" | "staff" | "pump" | "stock" | "client" | "shift" | "transaction" | "invoice" | "payment";
+type RecordKind = "station" | "manager" | "staff" | "pump" | "nozzle" | "stock" | "client" | "shift" | "transaction" | "invoice" | "payment";
 type Props = { path: string; kind: RecordKind; id: string; refresh: () => Promise<unknown> };
 
 export function RecordActions({ path, kind, id, refresh, fields, title, onRemove }: Props & {

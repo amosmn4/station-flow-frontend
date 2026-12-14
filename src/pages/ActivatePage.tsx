@@ -47,9 +47,9 @@ export default function ActivatePage() {
     e.preventDefault();
     setError("");
 
-    if (password.length < 8) { setError("Password must be at least 8 characters."); return; }
-    if (!/(?=.*[a-z])(?=.*[A-Z])(?=.*\d)/.test(password)) {
-      setError("Password must contain uppercase, lowercase, and a number.");
+    if (password.length < 10) { setError("Password must be at least 10 characters."); return; }
+    if (!/[A-Za-z]/.test(password) || !/\d/.test(password)) {
+      setError("Password must contain both letters and numbers.");
       return;
     }
     if (password !== confirm) { setError("Passwords do not match."); return; }
@@ -145,7 +145,7 @@ export default function ActivatePage() {
                 type={showPw ? "text" : "password"}
                 value={password}
                 onChange={e => setPassword(e.target.value)}
-                placeholder="Minimum 8 characters"
+                placeholder="Minimum 10 characters"
                 required
                 className="pr-10"
               />
@@ -157,7 +157,7 @@ export default function ActivatePage() {
                 {showPw ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
               </button>
             </div>
-            <p className="text-xs text-muted-foreground">Must contain uppercase, lowercase, and a number.</p>
+            <p className="text-xs text-muted-foreground">Use letters and numbers. Avoid common passwords and your email name.</p>
           </div>
 
           <div className="space-y-1.5">

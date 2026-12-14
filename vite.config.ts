@@ -27,6 +27,7 @@ export default defineConfig({
       // app is far worse than an offline app shell.
       workbox: {
         globPatterns: ["**/*.{js,css,html,ico,png,svg,woff2}"],
+        globIgnores: ["**/exceljs*.js", "**/jspdf*.js", "**/html2canvas*.js", "**/purify*.js", "**/index.es-*.js"],
         navigateFallbackDenylist: [/^\/api\//],
       },
       manifest: {

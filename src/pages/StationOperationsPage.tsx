@@ -74,8 +74,8 @@ function Setup({ data, onSelect, refresh, base, actionsOnly = false, selected = 
 
 function PasswordFields() {
   return <>
-    <Field label="Password (at least 8 characters)" name="password" type="password" autoComplete="new-password" required minLength={8} maxLength={72} />
-    <Field label="Confirm password" name="confirmPassword" type="password" autoComplete="new-password" required minLength={8} maxLength={72} />
+    <Field label="Password (at least 10 characters, letters and numbers)" name="password" type="password" autoComplete="new-password" required minLength={10} maxLength={72} />
+    <Field label="Confirm password" name="confirmPassword" type="password" autoComplete="new-password" required minLength={10} maxLength={72} />
     <p className="sm:col-span-2 text-sm text-muted-foreground">The email includes sign-in instructions. Share the password with the manager privately.</p>
   </>;
 }

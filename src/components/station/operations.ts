@@ -14,7 +14,13 @@ export const staffModuleFor = (module: Module): StaffModule =>
   module === "Car Wash" || module === "Lubricants" ? "Auto Services" : module;
 export const staffFor = (staff: Staff[], module: Module) => staff.filter(person => (person.module ?? "Fuel") === staffModuleFor(module));
 export type Manager = Staff & { email: string; homeLocation: string; status: string };
-export type Pump = { id: string; name: string; fuelType: string };
+export const fuelTypes = ["Diesel", "Petrol", "Kerosene"] as const;
+export type Nozzle = { id: string; pumpId: string; name: string; fuelType: string; lastMeter: string | null };
+export type Pump = { id: string; name: string; fuelType: string; nozzles?: Nozzle[] };
+export type ShiftNozzle = {
+  id: string; nozzleId: string; nozzleName: string; fuelType: string; price: number; expectedOpening: string | null;
+  meterOpening: string | null; meterClosing: string | null; millilitres: number | null; expected: number | null; gapNote: string | null;
+};
 export type Closeout = {
   id: string; recordedAt: string; discount?: number; card?: number; credit?: number; millilitres: number; expected: number; cash: number; mpesa: number; note: string | null;
 };
@@ -22,7 +28,7 @@ export type Shift = {
   id: string; pumpId?: string; employeeId?: string; submittedAt?: string | null; saleDay?: string | null;
   discount?: number; card?: number; credit?: number; meterOpening?: string | null; meterClosing?: string | null;
   invoices?: { total: number; discount: number }[];
-  pumpName: string; staffName: string; fuelType: string; price: number;
+  pumpName: string; staffName: string; fuelType: string; price: number | null; nozzles?: ShiftNozzle[];
   openedAt: string; plannedEnd: string | null; endedAt: string | null; reconciledAt: string | null;
   millilitres: number | null; expected: number | null; cash: number | null; mpesa: number | null;
   closeouts?: Closeout[];
@@ -62,6 +68,11 @@ type Tender = { cash: number | null; mpesa: number | null; card?: number; credit
 export const submitted = (shift: Tender) => (shift.cash ?? 0) + (shift.mpesa ?? 0) + (shift.card ?? 0) + (shift.credit ?? 0);
 export const variance = (shift: Tender & { expected: number | null }) =>
   submitted(shift) - ((shift.expected ?? 0) - (shift.discount ?? 0));
+export const shiftPrices = (shift: Shift) => shift.nozzles?.length
+  ? [...new Map(shift.nozzles.map(line => [line.fuelType, line.price])).entries()].map(([type, price]) => `${type} ${money(price)}`).join(" · ")
+  : money(shift.price ?? 0);
+export const nozzleReadings = (shift: Shift) => (shift.nozzles ?? []).map(line => `${line.nozzleName} ${line.fuelType}: ` +
+  (line.millilitres == null ? `opened at ${line.meterOpening ?? "—"}` : `${line.meterOpening ?? "—"} to ${line.meterClosing ?? "—"} (${line.millilitres / 1000} L)`)).join("; ");
 export const pendingShift = (shift: Shift) => !shift.reconciledAt && !!(shift.submittedAt || shift.endedAt);
 export const shiftStatus = (shift: Shift) => shift.reconciledAt ? "Reconciled" : pendingShift(shift) ? "Variance pending" : "Open";
 export const transactionLabel = { sale: "Sale", expense: "Expense", stock_in: "Stock received", stock_out: "Stock removed", production: "Water produced" };

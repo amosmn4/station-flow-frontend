@@ -1,4 +1,5 @@
-// Thin fetch wrapper with automatic access-token injection and silent refresh.
+import { idleExpired, lastActivity } from "./sessionActivity";
+
 export const BASE_URL = import.meta.env.VITE_API_URL || "http://localhost:5000/api/v1";
 
 let accessToken: string | null = null;
@@ -15,6 +16,11 @@ type RequestOptions = RequestInit & { skipAuth?: boolean };
 
 async function request<T>(path: string, options: RequestOptions = {}): Promise<T> {
   const { skipAuth = false, ...init } = options;
+  if (!skipAuth && lastActivity() && idleExpired()) {
+    setAccessToken(null);
+    window.dispatchEvent(new CustomEvent("auth:logout", { detail: { reason: "idle" } }));
+    throw new ApiError(401, "You were signed out after a period of inactivity.");
+  }
 
   const headers: Record<string, string> = {
     "Content-Type": "application/json",
@@ -38,9 +44,8 @@ async function request<T>(path: string, options: RequestOptions = {}): Promise<T
         return handleResponse<T>(retry);
       }
     }
-    // Refresh failed — clear token and dispatch event for AuthProvider
     setAccessToken(null);
-    window.dispatchEvent(new CustomEvent("auth:logout"));
+    window.dispatchEvent(new CustomEvent("auth:logout", { detail: { reason: body?.code === "SESSION_IDLE" ? "idle" : "manual" } }));
     throw new ApiError(401, "Session expired. Please log in again.");
   }
 
@@ -66,6 +71,7 @@ export async function refreshAccessToken(): Promise<boolean> {
 }
 
 async function silentRefresh(): Promise<boolean> {
+  if (lastActivity() && idleExpired()) return false;
   try {
     const res = await fetch(`${BASE_URL}/auth/refresh`, {
       method: "POST",
