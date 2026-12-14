@@ -1,10 +1,10 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { api } from "@/lib/api";
 import { Button } from "@/components/ui/button";
 import { toast } from "sonner";
-import { Download } from "lucide-react";
+import { ChevronDown, Download } from "lucide-react";
 import type { ExportColumn } from "@/lib/exportCsv";
 import { Choice, DataTable, Empty, Field, Form, NamedOptions, Panel, RowAction, TableRows, Totals, VarianceCell, errorMessage } from "./StationControls";
 import { dateTime, modules, money, nozzleReadings, pendingShift, read, shiftPrices, shiftStatus, submitted, today, transactionLabel, variance, write,
@@ -20,27 +20,45 @@ function safeCsv(value: string | number | null | undefined) {
   return typeof value === "string" && /^[\s\uFEFF]*[=+@-]/.test(value) ? `'${value}` : value;
 }
 
-export function Export<T>({ name, rows, columns, title }: { name: string; rows: T[]; columns: ExportColumn<T>[]; title?: string }) {
+export function Export<T>({ name, rows, columns, title, load }: { name: string; rows: T[]; columns: ExportColumn<T>[]; title?: string; load?: () => Promise<T[]> }) {
   const [busy, setBusy] = useState("");
-  if (!rows.length) return null;
+  const [open, setOpen] = useState(false);
+  const box = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const close = (event: MouseEvent | KeyboardEvent) => {
+      if (event instanceof KeyboardEvent ? event.key === "Escape" : !box.current?.contains(event.target as Node)) setOpen(false);
+    };
+    document.addEventListener("mousedown", close);
+    document.addEventListener("keydown", close);
+    return () => { document.removeEventListener("mousedown", close); document.removeEventListener("keydown", close); };
+  }, [open]);
   async function download(format: "csv" | "xlsx" | "pdf") {
+    setOpen(false);
     setBusy(format);
     try {
+      const data = load ? await load() : rows;
+      if (!data.length) throw new Error("There are no records to download for these filters.");
       const files = await import("@/lib/exportCsv");
       const safe = columns.map(column => ({ ...column, value: (row: T) => safeCsv(column.value(row)) }));
-      if (format === "csv") files.exportToCsv(name, rows, safe);
-      if (format === "xlsx") await files.exportToExcel(name, rows, safe, title);
-      if (format === "pdf") await files.exportToPdf(name, rows, columns, title);
+      if (format === "csv") files.exportToCsv(name, data, safe);
+      if (format === "xlsx") await files.exportToExcel(name, data, safe, title);
+      if (format === "pdf") await files.exportToPdf(name, data, columns, title);
     } catch (error) {
       toast.error(errorMessage(error));
     } finally {
       setBusy("");
     }
   }
-  return <div className="inline-flex items-center gap-1" role="group" aria-label="Download">
-    <Download className="h-4 w-4 text-muted-foreground" aria-hidden="true" />
-    {([["csv", "CSV"], ["xlsx", "Excel"], ["pdf", "PDF"]] as const).map(([format, label]) =>
-      <Button key={format} variant="outline" size="sm" disabled={!!busy} onClick={() => download(format)}>{busy === format ? "Preparing…" : label}</Button>)}
+  return <div ref={box} className="relative inline-block">
+    <Button variant="outline" size="sm" disabled={!!busy} aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen(!open)}>
+      <Download className="h-4 w-4" aria-hidden="true" />{busy ? "Preparing…" : "Download"}<ChevronDown className="h-4 w-4" aria-hidden="true" />
+    </Button>
+    {open && <div role="menu" className="absolute right-0 z-50 mt-1 w-44 rounded-md border bg-popover p-1 text-sm shadow-md">
+      {([["pdf", "PDF document"], ["csv", "CSV file"], ["xlsx", "Excel workbook"]] as const).map(([format, label]) =>
+        <button key={format} type="button" role="menuitem" className="flex w-full items-center rounded px-2 py-1.5 text-left hover:bg-muted focus:bg-muted focus:outline-none"
+          onClick={() => download(format)}>{label}</button>)}
+    </div>}
   </div>;
 }
 
@@ -51,7 +69,7 @@ export const shiftColumns: ExportColumn<Shift>[] = [
   { label: "Opened", value: shift => dateTime(shift.openedAt) },
   { label: "Planned end", value: shift => dateTime(shift.plannedEnd) },
   { label: "Ended", value: shift => dateTime(shift.endedAt) },
-  { label: "Reconciled", value: shift => dateTime(shift.reconciledAt) },
+  { label: "Closed", value: shift => dateTime(shift.reconciledAt) },
   { label: "Status", value: shiftStatus },
   { label: "Litres", value: shift => shift.millilitres === null ? null : shift.millilitres / 1000 },
   { label: "Price / L (KES)", value: shift => shift.nozzles?.length ? shiftPrices(shift) : (shift.price ?? 0) / 100 },
@@ -68,7 +86,7 @@ export const shiftColumns: ExportColumn<Shift>[] = [
   { label: "Variance (KES)", value: shift => (shift.endedAt || pendingShift(shift)) ? variance(shift) / 100 : null },
 ];
 
-const transactionColumns: ExportColumn<Transaction>[] = [
+export const transactionColumns: ExportColumn<Transaction>[] = [
   { label: "Date", value: record => dateTime(record.recordedAt) },
   { label: "Module", value: record => record.module },
   { label: "Source", value: record => record.workRecordId ? record.description.split(" · ")[0] : record.kind === "sale" ? "Direct sale" : "Manual entry" },
@@ -261,7 +279,7 @@ export function Reports({ path, staff = [], pumps = [], module, mode }: {
         {detail.isFetching && <Empty>Loading shift…</Empty>}
         {shift && <div className="space-y-3">
           <p className="text-sm text-muted-foreground">
-            Opened {dateTime(shift.openedAt)} · Planned end {dateTime(shift.plannedEnd)} · Reconciled {dateTime(shift.reconciledAt)} · {shiftPrices(shift)} per litre
+            Opened {dateTime(shift.openedAt)} · Planned end {dateTime(shift.plannedEnd)} · Closed {dateTime(shift.reconciledAt)} · {shiftPrices(shift)} per litre
           </p>
           {!!shift.nozzles?.length && <TableRows headings={["Nozzle", "Fuel", "Price / L", "Opening (L)", "Closing (L)", "Litres", "Expected", "Meter note"]}
             rows={shift.nozzles.map(line => ({ id: line.id, cells: [line.nozzleName, line.fuelType, money(line.price), line.meterOpening ?? "—",

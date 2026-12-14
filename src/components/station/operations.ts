@@ -7,7 +7,7 @@ export const sectionModules: Record<string, Module> = {
 };
 
 export type Station = { id: string; name: string; city: string | null };
-export type Staff = { id: string; name: string; pumpIds?: string[]; module?: StaffModule; phone?: string | null };
+export type Staff = { id: string; name: string; module?: StaffModule; phone?: string | null };
 export const staffModules = ["Fuel", "LPG", "Water", "Auto Services", "Inventory"] as const;
 export type StaffModule = typeof staffModules[number];
 export const staffModuleFor = (module: Module): StaffModule =>
@@ -17,8 +17,9 @@ export type Manager = Staff & { email: string; homeLocation: string; status: str
 export const fuelTypes = ["Diesel", "Petrol", "Kerosene"] as const;
 export type Nozzle = { id: string; pumpId: string; name: string; fuelType: string; lastMeter: string | null };
 export type Pump = { id: string; name: string; fuelType: string; nozzles?: Nozzle[] };
+export type FuelPrice = { id: string; fuelType: string; price: number; discount: number; effectiveFrom: string; setByName: string; note: string | null };
 export type ShiftNozzle = {
-  id: string; nozzleId: string; nozzleName: string; fuelType: string; price: number; expectedOpening: string | null;
+  id: string; pumpId: string; pumpName: string; nozzleId: string; nozzleName: string; fuelType: string; price: number; discount?: number; expectedOpening: string | null;
   meterOpening: string | null; meterClosing: string | null; millilitres: number | null; expected: number | null; gapNote: string | null;
 };
 export type Closeout = {
@@ -46,7 +47,7 @@ export type Transaction = {
   employeeId?: string | null; staffName?: string | null; discount?: number; workRecordId?: string | null; card?: number; quantity: number | null; cash: number; mpesa: number; expense: number; recordedAt: string;
 };
 export type StationList = { stations: Station[]; stationManagers: Manager[]; admin: boolean };
-export type Workspace = { pumps: Pump[]; staff: Staff[]; shifts: Shift[]; clocks: Clock[]; stock: Stock[] };
+export type Workspace = { pumps: Pump[]; staff: Staff[]; shifts: Shift[]; clocks: Clock[]; stock: Stock[]; prices: FuelPrice[] };
 export type Report = { shifts: Shift[]; clocks: Clock[]; transactions: Transaction[]; collections?: { amount: number; method: string }[]; standaloneBilled?: number };
 
 export async function read<T>(path: string) {
@@ -69,10 +70,13 @@ export const submitted = (shift: Tender) => (shift.cash ?? 0) + (shift.mpesa ?? 
 export const variance = (shift: Tender & { expected: number | null }) =>
   submitted(shift) - ((shift.expected ?? 0) - (shift.discount ?? 0));
 export const shiftPrices = (shift: Shift) => shift.nozzles?.length
-  ? [...new Map(shift.nozzles.map(line => [line.fuelType, line.price])).entries()].map(([type, price]) => `${type} ${money(price)}`).join(" · ")
+  ? [...new Map(shift.nozzles.map(line => [line.fuelType, line])).values()].map(line => `${line.fuelType} ${money(line.price)}${line.discount ? ` less ${money(line.discount)}` : ""}`).join(" · ")
   : money(shift.price ?? 0);
-export const nozzleReadings = (shift: Shift) => (shift.nozzles ?? []).map(line => `${line.nozzleName} ${line.fuelType}: ` +
+export const nozzleReadings = (shift: Shift) => (shift.nozzles ?? []).map(line => `${line.pumpName} ${line.nozzleName} ${line.fuelType}: ` +
   (line.millilitres == null ? `opened at ${line.meterOpening ?? "—"}` : `${line.meterOpening ?? "—"} to ${line.meterClosing ?? "—"} (${line.millilitres / 1000} L)`)).join("; ");
 export const pendingShift = (shift: Shift) => !shift.reconciledAt && !!(shift.submittedAt || shift.endedAt);
-export const shiftStatus = (shift: Shift) => shift.reconciledAt ? "Reconciled" : pendingShift(shift) ? "Variance pending" : "Open";
+export const shiftStatus = (shift: Shift) => shift.reconciledAt ? "Closed" : pendingShift(shift) ? "Variance pending" : "Open";
 export const transactionLabel = { sale: "Sale", expense: "Expense", stock_in: "Stock received", stock_out: "Stock removed", production: "Water produced" };
+export const shiftPumpIds = (shift: Shift) => shift.nozzles?.length ? [...new Set(shift.nozzles.map(line => line.pumpId))] : shift.pumpId ? [shift.pumpId] : [];
+export const pumpShift = (shifts: Shift[], pumpId: string) => shifts.find(shift => !shift.endedAt && !shift.reconciledAt && shiftPumpIds(shift).includes(pumpId));
+export const litresText = (millilitres: number) => (millilitres / 1000).toLocaleString("en-KE", { minimumFractionDigits: 1, maximumFractionDigits: 3 });

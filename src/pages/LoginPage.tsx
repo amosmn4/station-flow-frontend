@@ -13,7 +13,7 @@ import { Label } from "@/components/ui/label";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { useAuth } from "@/components/auth/AuthProvider";
 import { useTheme } from "@/lib/theme";
-import { clearSignOutReason, idleLabel, signOutReason } from "@/lib/sessionActivity";
+import { clearSignOutReason } from "@/lib/sessionActivity";
 
 const loginSchema = z.object({
   email: z.string().email("Enter a valid email"),
@@ -56,7 +56,6 @@ export default function LoginPage() {
 
   const [showPassword, setShowPassword] = useState(false);
   const [submitting, setSubmitting] = useState(false);
-  const [idleNotice] = useState(() => signOutReason() === "idle");
   useEffect(() => { clearSignOutReason(); }, []);
   const loginForm = useForm<LoginValues>({ resolver: zodResolver(loginSchema) });
 
@@ -154,13 +153,6 @@ export default function LoginPage() {
                   </div>
 
                   <form onSubmit={loginForm.handleSubmit(handleLogin)} className="space-y-4">
-                    {idleNotice && !error && (
-                      <Alert className="border-sky-300 bg-sky-50 dark:border-sky-800/60 dark:bg-sky-950/40 py-2.5">
-                        <AlertDescription className="text-sky-800 dark:text-sky-200 text-xs">
-                          You were signed out after {idleLabel} without activity. Sign in to continue where you left off.
-                        </AlertDescription>
-                      </Alert>
-                    )}
                     {error && (
                       <Alert className="border-red-300 bg-red-50 dark:border-red-800/60 dark:bg-red-950/40 py-2.5">
                         <AlertDescription className="text-red-700 dark:text-red-300 text-xs">{error}</AlertDescription>

@@ -10,6 +10,7 @@ import { useSession } from "@/data/sessionStore";
 import { Choice, DataTable, Empty, Field, Form, ModuleTabs, Panel, RowAction, errorMessage } from "@/components/station/StationControls";
 import { RecordActions } from "@/components/station/RecordActions";
 import { Attendance, Fuel, FuelSales, Pumps, Staff } from "@/components/station/FuelStaff";
+import { FuelOverview, FuelPrices } from "@/components/station/FuelOverview";
 import { Finance, Reports } from "@/components/station/StationReports";
 import { BusinessLedger } from "@/components/station/BusinessLedger";
 import { StationDashboard } from "@/components/station/StationDashboard";
@@ -141,10 +142,12 @@ export default function StationOperationsPage() {
     {props && <div key={`${path}-${section}`}>
       {section === "" && <StationDashboard workspace={data} path={path} base={base} admin={!!list.data?.admin} />}
       {section === "fuel" && <ModuleTabs scope="fuel" tabs={[
+        { label: "Overview", render: () => <FuelOverview {...props} /> },
         { label: "Shifts", render: () => <Fuel {...props} /> },
         { label: "Sales", render: () => <FuelSales {...props} /> },
-        { label: "Pumps", render: () => <Pumps {...props} /> },
-        { label: "Pump readings", render: () => <BusinessLedger {...props} view="pumps" /> },
+        { label: "Pumps & nozzles", render: () => <Pumps {...props} /> },
+        { label: "Meter readings", render: () => <BusinessLedger {...props} view="pumps" /> },
+        { label: "Prices", render: () => <FuelPrices {...props} /> },
         { label: "Reports", render: () => <Reports path={path} staff={staffFor(data.staff, "Fuel")} pumps={data.pumps} module="Fuel" /> },
       ]} />}
       {section === "staff" && <ModuleTabs scope="staff" tabs={[

@@ -5,9 +5,9 @@ import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { Choice, DataTable, Field, FilterBar, Form, NamedOptions, Panel, RowAction, Totals, VarianceCell, errorMessage } from "./StationControls";
 import { RecordActions } from "./RecordActions";
 import { Export, ReportHistory, type SavedReport } from "./StationReports";
-import { dateTime, money, read, today, write, type Shift, type Workspace } from "./operations";
+import { dateTime, fuelTypes, money, read, today, write, type Shift, type Workspace } from "./operations";
 
-type Client = { id: string; code: string; name: string; email?: string; phone?: string; vehicles?: string };
+type Client = { id: string; code: string; name: string; email?: string; phone?: string; vehicles?: string; discount?: number };
 type Invoice = { id: string; client: { name: string }; reference: string; shiftId?: string; vehicle?: string;
   issuedAt: string; description: string; gross: number; discount: number; total: number; balance: number };
 type Payment = { id: string; reference: string; paidAt: string; method: string; amount: number;
@@ -15,39 +15,7 @@ type Payment = { id: string; reference: string; paidAt: string; method: string; 
 type PumpReading = { id: string; day: string; pump: { name: string; fuelType: string }; nozzle?: { name: string; fuelType: string } | null; opening: string; closing: string; litres: string };
 type TankReading = { id: string; day: string; tank: string; fuelType: string; litres: string; opening?: string; received?: string; dispensed?: string; expected?: string; variance?: string; note?: string };
 type Ledger = { clients: Client[]; invoices: Invoice[]; payments: Payment[]; pumps: PumpReading[]; tanks: TankReading[] };
-type Kind = keyof Ledger | "closeouts";
 type Props = { path: string; workspace: Workspace; refresh: () => Promise<unknown> };
-
-const templates: Record<Kind, string> = {
-  pumps: "pump,nozzle,day,opening,closing",
-  tanks: "tank,fuelType,day,litres,opening,received,dispensed,note",
-  clients: "code,name,email,phone,vehicles",
-  invoices: "clientCode,reference,shiftId,vehicle,description,gross,discount,day",
-  payments: "invoiceReference,reference,method,amount,day",
-  closeouts: "shiftId,nozzle,day,opening,closing,litres,cash,mpesa,card,discount,note",
-};
-
-export function CsvImport({ kind, path, refresh }: Pick<Props, "path" | "refresh"> & { kind: Kind }) {
-  const [file, setFile] = useState<File | null>(null);
-  return <Form variant="outline" trigger={kind === "closeouts" ? "Import closeouts" : "Import CSV"} label="Import records" disabled={false} onSave={async () => {
-    if (!file || file.size > 500000) throw new Error("Select a CSV file of up to 500 KB.");
-    const result = await write<{ count: number; reconciled: number }>(`${path}/ledger/${kind}/import`, { csv: await file.text() });
-    await refresh();
-    const { toast } = await import("sonner");
-    toast.success(`${result.count} records imported.${kind === "closeouts" ? ` ${result.reconciled} reconciled.` : ""}`);
-    setFile(null);
-  }}>
-    <div className="sm:col-span-2 space-y-2">
-      <p className="text-sm text-muted-foreground">Use YYYY-MM-DD dates and plain numbers. Enter up to 100 records per file.</p>
-      <Button variant="outline" type="button" onClick={() => {
-        const url = URL.createObjectURL(new Blob([templates[kind] + "\r\n"], { type: "text/csv" }));
-        const link = document.createElement("a"); link.href = url; link.download = `${kind}-template.csv`; link.click();
-        setTimeout(() => URL.revokeObjectURL(url), 1000);
-      }}>Download CSV template</Button>
-    </div>
-    <Field label="CSV file" type="file" accept=".csv,text/csv" required onChange={event => setFile(event.target.files?.[0] ?? null)} />
-  </Form>;
-}
 
 const paymentColumns = [
   { label: "Date", value: (row: Payment) => dateTime(row.paidAt) },
@@ -78,17 +46,50 @@ export function InvoiceForm({ path, workspace, refresh, shift, clients: supplied
   const list = useQuery({ queryKey: ["operations", path, "invoice-clients"], enabled: !supplied,
     queryFn: () => read<{ clients: Client[] }>(path + "/ledger?view=clients") });
   const clients = supplied ?? list.data?.clients;
-  return <Form variant={shift ? "outline" : "default"} trigger={shift ? "Add invoice" : "Issue customer invoice"} label="Save invoice" onSave={async fields => { await write(path + "/ledger/invoices", { ...fields, shiftId: shift?.id ?? fields.shiftId }); await refresh(); }} success="Invoice issued."
-        disabled={!clients?.length}>
-        <Choice label="Customer" name="clientCode" options={(clients ?? []).map(client => ({ id: client.code, name: client.name }))} />
+  const [clientCode, setClientCode] = useState("");
+  const [shiftId, setShiftId] = useState("");
+  const [fuelType, setFuelType] = useState("");
+  const [litres, setLitres] = useState("");
+  const [gross, setGross] = useState("");
+  const [extra, setExtra] = useState("0");
+  const client = clients?.find(item => item.code === clientCode);
+  const linked = shift ?? workspace.shifts.find(item => item.id === shiftId);
+  const line = linked?.nozzles?.find(item => item.fuelType === fuelType);
+  const listed = workspace.prices.find(item => item.fuelType === fuelType);
+  const rate = line ? line.price - (line.discount ?? 0) : listed ? listed.price - listed.discount : 0;
+  const millilitres = fuelType ? Math.round(Number(litres || 0) * 1000) : 0;
+  const autoGross = Math.round(millilitres * rate / 1000);
+  const grossCents = gross === "" ? autoGross : Math.round(Number(gross) * 100);
+  const fleetDiscount = Math.round(millilitres * (client?.discount ?? 0) / 1000);
+  const total = grossCents - fleetDiscount - Math.round(Number(extra || 0) * 100);
+  return <Form variant={shift ? "outline" : "default"} trigger={shift ? "Add invoice" : "Issue customer invoice"} label="Save invoice" onSave={async fields => {
+    await write(path + "/ledger/invoices", { ...fields, shiftId: shift?.id ?? fields.shiftId });
+    setClientCode(""); setShiftId(""); setFuelType(""); setLitres(""); setGross(""); setExtra("0");
+    await refresh();
+  }} success="Invoice issued." disabled={!clients?.length}>
+        <Choice label="Customer" name="clientCode" placeholder="Select customer" value={clientCode} onChange={setClientCode}
+          options={(clients ?? []).map(item => ({ id: item.code, name: item.discount ? `${item.name} (less ${money(item.discount)}/L)` : item.name }))} />
         <Field label="Invoice number (optional)" name="reference" maxLength={120} placeholder="Generated automatically" />
-        {shift ? <p className="sm:col-span-2 text-sm text-muted-foreground">{shift.pumpName} · {shift.staffName}</p> : <Choice label="Linked fuel shift" name="shiftId" optional options={[{ id: "", name: "Standalone invoice" },
+        {shift ? <p className="sm:col-span-2 text-sm text-muted-foreground">{shift.pumpName} · {shift.staffName}</p> : <Choice label="Linked fuel shift" name="shiftId" optional value={shiftId} onChange={setShiftId} options={[{ id: "", name: "Standalone invoice" },
           ...workspace.shifts.map(shift => ({ id: shift.id, name: `${shift.pumpName} · ${shift.staffName} · ${dateTime(shift.openedAt)}` }))]} />}
         <Field label="Vehicle registration" name="vehicle" maxLength={60} />
         <Field label="Description" name="description" required maxLength={120} />
-        <Field label="Gross amount (KES)" name="gross" type="number" min="0.01" step="0.01" required />
-        <Field label="Discount (KES)" name="discount" type="number" min="0" step="0.01" defaultValue="0" />
+        <Choice label="Fuel supplied" name="fuelType" optional value={fuelType} onChange={setFuelType}
+          options={[{ id: "", name: "Not a fuel sale" }, ...NamedOptions(fuelTypes)]} />
+        {fuelType ? <Field label="Litres" name="litres" type="number" min="0.001" step="0.001" required value={litres} onChange={event => setLitres(event.target.value)} />
+          : <span className="max-sm:hidden" />}
+        <Field label={fuelType ? "Gross amount (KES, worked out from litres)" : "Gross amount (KES)"} name="gross" type="number" min="0.01" step="0.01"
+          required={!fuelType} value={gross} placeholder={fuelType && autoGross ? (autoGross / 100).toFixed(2) : undefined} onChange={event => setGross(event.target.value)} />
+        <Field label="Other discount (KES)" name="discount" type="number" min="0" step="0.01" value={extra} onChange={event => setExtra(event.target.value)} />
         <Field label="Business date" name="day" type="date" defaultValue={today()} required />
+        {fuelType && <div className="sm:col-span-2 rounded-md border bg-muted/30 p-3 text-sm">
+          <p className="text-muted-foreground">{rate ? `${fuelType} at ${money(rate)} per litre${line ? " (this shift's price)" : ""}` : `No ${fuelType} price is set. Enter the gross amount.`}</p>
+          <dl className="mt-2 grid grid-cols-3 gap-2 tabular-nums">
+            <div><dt className="text-xs text-muted-foreground">Gross</dt><dd className="font-medium">{money(grossCents)}</dd></div>
+            <div><dt className="text-xs text-muted-foreground">Fleet discount{client?.discount ? ` (${money(client.discount)}/L)` : ""}</dt><dd className="font-medium">{money(fleetDiscount)}</dd></div>
+            <div><dt className="text-xs text-muted-foreground">Invoice total</dt><dd className={`font-semibold ${total < 0 ? "text-destructive" : ""}`}>{money(total)}</dd></div>
+          </dl>
+        </div>}
       </Form>;
 }
 
@@ -147,7 +148,7 @@ export function BusinessLedger({ path, workspace, refresh, view, station = "Stat
     queryFn: () => read<Ledger>(`${path}/ledger?${new URLSearchParams(range)}`) });
   const data = query.data;
   const reload = async () => { await Promise.all([query.refetch(), refresh()]); };
-  const save = (kind: Kind) => async (fields: Record<string, string>) => {
+  const save = (kind: keyof Ledger) => async (fields: Record<string, string>) => {
     await write(`${path}/ledger/${kind}`, fields);
     await refresh();
   };
@@ -191,7 +192,6 @@ export function BusinessLedger({ path, workspace, refresh, view, station = "Stat
         }}>
         <Field label="Business date" name="from" type="date" defaultValue={range.from} required />
       </Form>}
-      {view !== "report" && <CsvImport path={path} kind={view} refresh={refresh} />}
       {view === "pumps" && <Form trigger="Record pump readings" label="Save readings" onSave={save("pumps")} success="Pump readings saved.">
         <Choice label="Pump" name="pump" options={workspace.pumps.map(pump => ({ id: pump.name, name: pump.name }))} placeholder="Choose pump"
           value={readingPump} onChange={setReadingPump} />
@@ -217,6 +217,8 @@ export function BusinessLedger({ path, workspace, refresh, view, station = "Stat
         <Field label="Email" name="email" type="email" maxLength={190} />
         <Field label="Phone" name="phone" type="tel" maxLength={60} />
         <Field label="Fleet vehicle registrations" name="vehicles" maxLength={190} />
+        <Field label="Fuel discount (KES per litre, optional)" name="discount" type="number" min="0" step="0.01" placeholder="0.00" />
+        <p className="sm:col-span-2 text-sm text-muted-foreground">The discount comes off every litre on this client's fuel invoices automatically.</p>
       </Form>}
       {view === "invoices" && <InvoiceForm path={path} workspace={workspace} refresh={refresh} clients={data?.clients ?? []} />}
       {view === "payments" && <Form trigger="Record client payment" label="Save payment" onSave={save("payments")} success="Payment saved.">
@@ -239,8 +241,11 @@ export function BusinessLedger({ path, workspace, refresh, view, station = "Stat
     {data && view === "tanks" && <DataTable headings={["Date", "Tank", "Fuel", "Opening (L)", "Received (L)", "Dispensed (L)", "Expected (L)", "Measured (L)", "Variance (L)", "Source", "Action"]}
       rows={tankRows.map(row => ({ id: row.id, cells: [row.day, row.tank, row.fuelType, row.opening ?? "—", row.received ?? "—", row.dispensed ?? "—", row.expected ?? "—", row.litres, row.variance == null ? "—" : <VarianceCell value={Number(row.variance)} format={value => value.toFixed(3) + " L"} />, row.note ?? "—",
         <ReadingActions path={path} kind="tanks" row={row} refresh={reload} />] }))} />}
-    {data && view === "clients" && <DataTable headings={["Code", "Client", "Email", "Phone", "Vehicles", "Action"]}
-      rows={data.clients.map(row => ({ id: row.id, cells: [row.code, row.name, row.email, row.phone, row.vehicles, <RecordActions path={path} kind="client" id={row.id} title={row.name} refresh={refresh} fields={{ name: row.name, email: row.email, phone: row.phone, vehicles: row.vehicles }} />] }))} />}
+    {data && view === "clients" && <DataTable headings={["Code", "Client", "Email", "Phone", "Vehicles", "Fuel discount", "Action"]}
+      rows={data.clients.map(row => ({ id: row.id, cells: [row.code, row.name, row.email, row.phone, row.vehicles, row.discount ? `${money(row.discount)}/L` : "-",
+        <RecordActions path={path} kind="client" id={row.id} title={row.name} refresh={refresh}
+          fields={{ name: row.name, email: row.email, phone: row.phone, vehicles: row.vehicles, discount: row.discount ? String(row.discount / 100) : "" }}
+          labels={{ vehicles: "Vehicle registrations", discount: "Fuel discount (KES per litre)" }} />] }))} />}
     {data && view === "invoices" && <DataTable headings={["Date", "Number", "Customer", "Vehicle", "Total", "Balance", "Action"]}
       rows={invoiceRows.map(row => ({ id: row.id, cells: [dateTime(row.issuedAt), row.reference, row.client.name, row.vehicle ?? "—",
         money(row.total), money(row.balance), <div className="flex flex-wrap gap-1"><RowAction action="view" label="Preview invoice" onClick={() => setInvoice(row)} /><RecordActions path={path} kind="invoice" id={row.id} title={row.reference} refresh={refresh} />{row.balance > 0 && <InvoicePayment invoice={row} save={save("payments")} />}</div>] }))} />}

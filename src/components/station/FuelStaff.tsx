@@ -3,188 +3,289 @@ import { Link } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import { Export, shiftColumns } from "./StationReports";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { RecordActions } from "./RecordActions";
-import { CsvImport, InvoiceForm } from "./BusinessLedger";
+import { InvoiceForm } from "./BusinessLedger";
 import { toast } from "sonner";
-import { Choice, DataTable, Empty, Field, FilterBar, Form, NamedOptions, Pager, Panel, TableRows, Totals, VarianceCell, errorMessage } from "./StationControls";
-import { dateTime, fuelTypes, money, pendingShift, read, shiftPrices, shiftStatus, staffFor, staffModules, today, variance, write, type Clock, type Nozzle, type Pump, type Shift, type ShiftNozzle, type Staff as StaffMember, type Workspace } from "./operations";
+import { Choice, DataTable, Empty, Field, FilterBar, Form, NamedOptions, Pager, Panel, RowAction, TableRows, Totals, VarianceCell, errorMessage } from "./StationControls";
+import { dateTime, fuelTypes, litresText, money, pendingShift, pumpShift, read, shiftPrices, shiftPumpIds, shiftStatus, staffFor, staffModules, today, variance, write, type Clock, type Nozzle, type Pump, type Shift, type ShiftNozzle, type Staff as StaffMember, type Workspace } from "./operations";
 
-type Props = { workspace: Workspace; path: string; base: string; station?: string; refresh: () => Promise<unknown> };
+export type FuelProps = { workspace: Workspace; path: string; base: string; station?: string; refresh: () => Promise<unknown> };
+type Props = FuelProps;
 
-type LineInput = { opening: string; closing: string; litres: string };
-const lineVolume = (mode: string, input: LineInput) =>
-  mode === "meters" ? Math.max(0, Number(input.closing) - Number(input.opening)) : Number(input.litres);
+type LineInput = { opening: string; closing: string };
+const lineVolume = (input: LineInput) => input.closing === "" ? 0 : Math.max(0, Number(input.closing) - Number(input.opening));
 const lineAmount = (line: ShiftNozzle, litres: number) => Math.round(Math.round(litres * 1000) * line.price / 1000);
+const lineDiscount = (line: ShiftNozzle, litres: number) => Math.round(Math.round(litres * 1000) * (line.discount ?? 0) / 1000);
+const plainNumber = (value: number) => value.toLocaleString("en-KE", { maximumFractionDigits: 3 });
+const cellInput = "h-9 w-full min-w-[7rem] tabular-nums";
 
-function NozzleReadings({ lines, mode, values, onChange }: {
-  lines: ShiftNozzle[]; mode: string; values: Record<string, LineInput>; onChange: (id: string, input: LineInput) => void;
+export function MeterDifference({ opening, closing }: { opening: string; closing: string }) {
+  if (opening === "" || closing === "") return <span className="text-muted-foreground">-</span>;
+  const difference = Math.round((Number(closing) - Number(opening)) * 1000) / 1000;
+  const tone = difference < 0 ? "text-destructive" : difference > 0 ? "text-teal-700 dark:text-teal-300" : "text-muted-foreground";
+  return <span className={`font-semibold tabular-nums ${tone}`}>{difference > 0 ? "+" : difference < 0 ? "-" : ""}{plainNumber(Math.abs(difference))} L</span>;
+}
+
+function NozzleReadings({ lines, values, onChange }: {
+  lines: ShiftNozzle[]; values: Record<string, LineInput>; onChange: (id: string, input: LineInput) => void;
 }) {
+  const pumps = [...new Set(lines.map(line => line.pumpName))];
   return <div className="sm:col-span-2 space-y-3">
-    {lines.map(line => {
-      const input = values[line.nozzleId];
-      const set = (key: keyof LineInput) => (event: ChangeEvent<HTMLInputElement>) => onChange(line.nozzleId, { ...input, [key]: event.target.value });
-      const litres = lineVolume(mode, input);
-      return <fieldset key={line.nozzleId} className="grid gap-3 rounded-md border p-3 sm:grid-cols-3">
-        <legend className="px-1 text-sm font-medium">{line.nozzleName} · {line.fuelType} · {money(line.price)} per litre</legend>
-        <Field label="Opening meter (L)" name={`opening:${line.nozzleId}`} type="number" step="0.001" min="0"
-          required={mode === "meters" && line.meterOpening == null} readOnly={line.meterOpening != null}
-          value={input.opening} onChange={set("opening")} />
-        {mode === "meters"
-          ? <Field label="Closing meter (L)" name={`closing:${line.nozzleId}`} type="number" step="0.001" min={input.opening || "0"} required value={input.closing} onChange={set("closing")} />
-          : <Field label="Litres from pump system" name={`litres:${line.nozzleId}`} type="number" step="0.001" min="0" required value={input.litres} onChange={set("litres")} />}
-        <p className="self-end pb-2 text-sm tabular-nums text-muted-foreground">{litres.toLocaleString("en-KE", { maximumFractionDigits: 3 })} L · {money(lineAmount(line, litres))}</p>
-      </fieldset>;
+    {pumps.map(pumpName => {
+      const group = lines.filter(line => line.pumpName === pumpName);
+      return <div key={pumpName} className="overflow-x-auto rounded-md border">
+        <div className="flex flex-wrap items-baseline justify-between gap-2 border-b bg-muted/40 px-3 py-2">
+          <span className="font-medium">{pumpName}</span>
+          <span className="text-xs text-muted-foreground">{group[0].fuelType} · {money(group[0].price)} per litre{group[0].discount ? `, less ${money(group[0].discount)} discount` : ""}</span>
+        </div>
+        <table className="w-full text-sm">
+          <thead><tr className="text-left text-xs text-muted-foreground">
+            <th className="px-3 py-2 font-medium">Nozzle</th>
+            <th className="px-2 py-2 font-medium">Opening (L)</th>
+            <th className="px-2 py-2 font-medium">Closing (L)</th>
+            <th className="px-2 py-2 text-right font-medium">Sold</th>
+            <th className="px-3 py-2 text-right font-medium">Amount</th>
+          </tr></thead>
+          <tbody>{group.map(line => {
+            const input = values[line.nozzleId];
+            const set = (key: keyof LineInput) => (event: ChangeEvent<HTMLInputElement>) => onChange(line.nozzleId, { ...input, [key]: event.target.value });
+            const litres = lineVolume(input);
+            const label = `${pumpName} ${line.nozzleName}`;
+            return <tr key={line.nozzleId} className="border-t">
+              <td className="px-3 py-2 font-medium">{line.nozzleName}</td>
+              <td className="px-2 py-2">{line.meterOpening != null
+                ? <span className="tabular-nums">{plainNumber(Number(line.meterOpening))}</span>
+                : <Input className={cellInput} aria-label={`Opening meter for ${label}`} name={`opening:${line.nozzleId}`} type="number" step="0.001" min="0"
+                    required value={input.opening} onChange={set("opening")} />}</td>
+              <td className="px-2 py-2"><Input className={cellInput} aria-label={`Closing meter for ${label}`} name={`closing:${line.nozzleId}`} type="number" step="0.001"
+                min={input.opening || "0"} required value={input.closing} onChange={set("closing")} /></td>
+              <td className="px-2 py-2 text-right"><MeterDifference opening={input.opening} closing={input.closing} /></td>
+              <td className="px-3 py-2 text-right tabular-nums">{litres > 0 ? money(lineAmount(line, litres)) : "-"}</td>
+            </tr>;
+          })}</tbody>
+        </table>
+      </div>;
     })}
   </div>;
 }
 
 function CloseShift({ shift, path, refresh }: { shift: Shift; path: string; refresh: Props["refresh"] }) {
   const lines = shift.nozzles ?? [];
-  const volumeOnly = lines.length ? lines.some(line => line.millilitres != null && line.meterClosing == null)
-    : shift.millilitres != null && shift.meterOpening == null;
-  const [mode, setMode] = useState(volumeOnly ? "volume" : "meters");
   const [readings, setReadings] = useState<Record<string, LineInput>>(() => Object.fromEntries(lines.map(line => [line.nozzleId, {
-    opening: line.meterOpening ?? "", closing: line.meterClosing ?? "", litres: line.millilitres == null ? "" : String(line.millilitres / 1000) }])));
+    opening: line.meterOpening ?? "", closing: line.meterClosing ?? "" }])));
   const [opening, setOpening] = useState(shift.meterOpening ?? "");
   const [closing, setClosing] = useState(shift.meterClosing ?? "");
-  const [litres, setLitres] = useState(shift.millilitres == null ? "" : String(shift.millilitres / 1000));
   const [cash, setCash] = useState(String((shift.cash ?? 0) / 100));
   const [mpesa, setMpesa] = useState(String((shift.mpesa ?? 0) / 100));
   const [card, setCard] = useState(String((shift.card ?? 0) / 100));
   const credit = (shift.invoices ?? []).reduce((sum, row) => sum + row.total, 0);
   const invoiceDiscount = (shift.invoices ?? []).reduce((sum, row) => sum + row.discount, 0);
-  const [discount, setDiscount] = useState(String(Math.max(0, (shift.discount ?? 0) - invoiceDiscount) / 100));
-  const volume = mode === "meters" ? Math.max(0, Number(closing) - Number(opening)) : Number(litres);
-  const expected = lines.length ? lines.reduce((sum, line) => sum + lineAmount(line, lineVolume(mode, readings[line.nozzleId])), 0)
+  const savedPriceDiscount = lines.reduce((sum, line) => sum + lineDiscount(line, (line.millilitres ?? 0) / 1000), 0);
+  const [discount, setDiscount] = useState(String(Math.max(0, (shift.discount ?? 0) - invoiceDiscount - savedPriceDiscount) / 100));
+  const volume = closing === "" ? 0 : Math.max(0, Number(closing) - Number(opening));
+  const sold = lines.length ? lines.reduce((sum, line) => sum + lineVolume(readings[line.nozzleId]), 0) : volume;
+  const expected = lines.length ? lines.reduce((sum, line) => sum + lineAmount(line, lineVolume(readings[line.nozzleId])), 0)
     : Math.round(Math.round(volume * 1000) * (shift.price ?? 0) / 1000);
-  const net = expected - Math.round(Number(discount) * 100) - invoiceDiscount;
+  const priceDiscount = lines.reduce((sum, line) => sum + lineDiscount(line, lineVolume(readings[line.nozzleId])), 0);
+  const net = expected - priceDiscount - Math.round(Number(discount) * 100) - invoiceDiscount;
   const tendered = [cash, mpesa, card].reduce((total, value) => total + Math.round(Number(value) * 100), credit);
   const pending = pendingShift(shift);
 
-  return <Form trigger={pending ? "Resolve variance" : "Reconcile shift"} label={pending ? "Save correction" : "Reconcile and close"}
-    onSave={async fields => {
+  return <Form trigger={pending ? "Resolve variance" : "Close shift"} label={pending ? "Save correction" : "Close shift"}
+    variant={pending ? "destructive" : "default"} onSave={async fields => {
       const shared = Object.fromEntries(Object.entries(fields).filter(([key]) => !key.includes(":")));
       const nozzles = lines.map(line => ({ nozzleId: line.nozzleId,
         ...(line.meterOpening == null ? { opening: fields[`opening:${line.nozzleId}`] } : {}),
-        ...(mode === "meters" ? { closing: fields[`closing:${line.nozzleId}`] } : { litres: fields[`litres:${line.nozzleId}`] }) }));
+        closing: fields[`closing:${line.nozzleId}`] }));
       const closed = await write<Shift>(`${path}/shifts/${shift.id}/close`, lines.length ? { ...shared, nozzles } : fields);
       await refresh();
-      if (closed.reconciledAt) toast.success("Shift reconciled. Pump released.");
-      else toast.warning("Variance saved. The shift remains open until the amounts match.");
+      if (closed.reconciledAt) toast.success("Shift closed. Pumps are free for the next shift.");
+      else toast.warning("Variance saved. The shift stays open until the amounts match.");
     }}>
-    <p className="sm:col-span-2 text-sm text-muted-foreground">{shift.pumpName} · {shift.staffName} · Opened {dateTime(shift.openedAt)}{shift.plannedEnd && " · Planned end " + dateTime(shift.plannedEnd)}</p>
-    <Choice label="Reading entry" value={mode} onChange={setMode}
-      options={[{ id: "meters", name: "Opening and closing meters" }, { id: "volume", name: "Litres from pump system" }]} />
+    <p className="sm:col-span-2 text-sm text-muted-foreground">{shift.staffName} · {shift.pumpName} · Opened {dateTime(shift.openedAt)}{shift.plannedEnd && " · Planned end " + dateTime(shift.plannedEnd)}</p>
     <Field label="Business date" name="day" type="date" defaultValue={shift.saleDay || today()} required />
-    {lines.length ? <NozzleReadings lines={lines} mode={mode} values={readings}
-      onChange={(id, input) => setReadings(current => ({ ...current, [id]: input }))} /> : mode === "meters" ? <>
+    <p className="self-end pb-2 text-sm text-muted-foreground">Read the meter on each nozzle and enter it below.</p>
+    {lines.length ? <NozzleReadings lines={lines} values={readings}
+      onChange={(id, input) => setReadings(current => ({ ...current, [id]: input }))} /> : <>
       <Field label="Opening meter (L)" name="opening" type="number" step="0.001" min="0" required value={opening} onChange={e => setOpening(e.target.value)} />
       <Field label="Closing meter (L)" name="closing" type="number" step="0.001" min={opening || "0"} required value={closing} onChange={e => setClosing(e.target.value)} />
-    </> : <Field label="Litres from pump system" name="litres" type="number" step="0.001" min="0" required value={litres} onChange={e => setLitres(e.target.value)} />}
+    </>}
+    <p className="sm:col-span-2 text-sm"><span className="text-muted-foreground">Total sold</span> <strong className="tabular-nums">{plainNumber(sold)} L</strong>
+      <span className="text-muted-foreground"> · Gross</span> <strong className="tabular-nums">{money(expected)}</strong>
+      {priceDiscount > 0 && <><span className="text-muted-foreground"> · Price discount</span> <strong className="tabular-nums">{money(priceDiscount)}</strong></>}</p>
     <Field label="Cash received (KES)" name="cash" type="number" step="0.01" min="0" required value={cash} onChange={e => setCash(e.target.value)} />
     <Field label="M-Pesa received (KES)" name="mpesa" type="number" step="0.01" min="0" required value={mpesa} onChange={e => setMpesa(e.target.value)} />
     <Field label="Card received (KES)" name="card" type="number" step="0.01" min="0" required value={card} onChange={e => setCard(e.target.value)} />
     <Field label="Other discounts (KES)" name="discount" type="number" step="0.01" min="0" value={discount} onChange={e => setDiscount(e.target.value)} />
-    <Field label={pending ? "Reason for correction" : "Note (optional)"} name="note" required={pending} maxLength={300} />
+    <div className="sm:col-span-2"><Field label={pending ? "Reason for correction" : "Note (optional)"} name="note" required={pending} maxLength={300} /></div>
     <div className="sm:col-span-2 space-y-2">
-      <p className="text-sm text-muted-foreground">Gross {money(expected)} · Linked invoices {money(credit)} · Invoice discounts {money(invoiceDiscount)}</p>
+      {(credit > 0 || invoiceDiscount > 0) && <p className="text-sm text-muted-foreground">Linked invoices {money(credit)} · Invoice discounts {money(invoiceDiscount)}</p>}
       <Totals values={[["Net expected", net], ["Accounted for", tendered], ["Variance", tendered - net]]} />
     </div>
   </Form>;
 }
 
-function OpeningFields({ pump, openings, onOpening }: {
-  pump: Pump; openings: Record<string, string>; onOpening: (id: string, value: string) => void;
-}) {
-  const nozzles = pump.nozzles ?? [];
-  const types = fuelTypes.filter(type => nozzles.some(nozzle => nozzle.fuelType === type));
-  const moved = nozzles.filter(nozzle => nozzle.lastMeter != null && openings[nozzle.id] !== undefined &&
-    Number(openings[nozzle.id]) !== Number(nozzle.lastMeter));
-  return <>
-    {types.map(type => <Field key={type} label={`${type} price (KES per litre)`} name={`price:${type}`} type="number" min="0.01" step="0.01" required />)}
-    <fieldset className="sm:col-span-2 grid gap-3 rounded-md border p-3 sm:grid-cols-2">
-      <legend className="px-1 text-sm font-medium">Opening meters</legend>
-      {nozzles.map(nozzle => <Field key={nozzle.id} label={`${nozzle.name} · ${nozzle.fuelType} (L)`} name={`opening:${nozzle.id}`}
-        type="number" min="0" step="0.001" placeholder={nozzle.lastMeter == null ? "Enter at close if unknown" : undefined}
-        value={openings[nozzle.id] ?? nozzle.lastMeter ?? ""} onChange={event => onOpening(nozzle.id, event.target.value)} />)}
-      <p className="sm:col-span-2 text-xs text-muted-foreground">Filled in from each nozzle's last closing meter. Change a value only if the meter shows something different.</p>
+export function OpenShift({ workspace, path, refresh, station, variant = "default" }: Props & { variant?: "default" | "outline" }) {
+  const { pumps, shifts, prices } = workspace;
+  const staff = staffFor(workspace.staff, "Fuel");
+  const priceOf = Object.fromEntries(prices.map(row => [row.fuelType, row.price]));
+  const discountOf = Object.fromEntries(prices.map(row => [row.fuelType, row.discount]));
+  const [employeeId, setEmployeeId] = useState("");
+  const [selected, setSelected] = useState<string[]>([]);
+  const [openings, setOpenings] = useState<Record<string, string>>({});
+  const blocked = (pump: Pump) => {
+    const busy = pumpShift(shifts, pump.id);
+    return busy ? `On ${busy.staffName}'s shift` : !pump.nozzles?.length ? "No nozzles yet"
+      : !priceOf[pump.fuelType] ? `Set the ${pump.fuelType} price first` : "";
+  };
+  const free = pumps.filter(pump => !blocked(pump));
+  const chosen = pumps.filter(pump => selected.includes(pump.id));
+  const moved = chosen.flatMap(pump => (pump.nozzles ?? []).filter(nozzle => nozzle.lastMeter != null && (openings[nozzle.id] ?? "") !== "" &&
+    Number(openings[nozzle.id]) !== Number(nozzle.lastMeter)).map(nozzle => `${pump.name} ${nozzle.name}`));
+  const pending = shifts.some(pendingShift);
+  const toggle = (id: string, on: boolean) => setSelected(on ? [...selected, id] : selected.filter(item => item !== id));
+
+  return <Form label="Open shift" variant={variant} disabled={pending || !staff.length || !free.length} success="Shift opened and staff clocked in."
+    onSave={async fields => {
+      if (!selected.length) throw new Error("Select at least one pump for this shift.");
+      const nozzleIds = new Set(chosen.flatMap(pump => (pump.nozzles ?? []).map(nozzle => nozzle.id)));
+      await write(`${path}/shifts`, { employeeId: fields.employeeId, pumpIds: selected, gapNote: fields.gapNote,
+        openings: Object.fromEntries(Object.entries(openings).filter(([id, value]) => value !== "" && nozzleIds.has(id))),
+        plannedEnd: fields.plannedEnd ? `${fields.plannedEnd}:00+03:00` : undefined });
+      setEmployeeId("");
+      setSelected([]);
+      setOpenings({});
+      await refresh();
+    }}>
+    {station && <p className="sm:col-span-2 text-sm text-muted-foreground">Station: {station}</p>}
+    <Choice label="Staff member" name="employeeId" placeholder="Select staff member" options={staff} value={employeeId} onChange={setEmployeeId} />
+    <Field label="Planned end (Kenya time, optional)" name="plannedEnd" type="datetime-local" />
+    <fieldset className="sm:col-span-2 space-y-2">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <legend className="text-sm font-medium">Pumps for this shift</legend>
+        {free.length > 1 && <Button type="button" variant="ghost" size="sm" onClick={() =>
+          setSelected(selected.length === free.length ? [] : free.map(pump => pump.id))}>
+          {selected.length === free.length ? "Clear selection" : "Select all free pumps"}</Button>}
+      </div>
+      <div className="grid gap-2 sm:grid-cols-2">
+        {pumps.map(pump => {
+          const reason = blocked(pump);
+          const checked = selected.includes(pump.id);
+          return <label key={pump.id} className={`flex items-start gap-3 rounded-md border p-3 text-sm transition-colors ${reason
+            ? "cursor-not-allowed bg-muted/40 text-muted-foreground" : checked ? "cursor-pointer border-primary bg-primary/5" : "cursor-pointer hover:bg-muted/40"}`}>
+            <input type="checkbox" className="mt-0.5 h-4 w-4 accent-teal-600" disabled={!!reason} checked={checked}
+              onChange={event => toggle(pump.id, event.target.checked)} />
+            <span className="min-w-0">
+              <span className="block font-medium text-foreground">{pump.name}</span>
+              <span className="block text-xs">{pump.fuelType} · {pump.nozzles?.length ?? 0} nozzle{pump.nozzles?.length === 1 ? "" : "s"}
+                {priceOf[pump.fuelType] ? ` · ${money(priceOf[pump.fuelType] - (discountOf[pump.fuelType] ?? 0))}/L` : ""}</span>
+              {reason && <span className="mt-0.5 block text-xs font-medium text-amber-800 dark:text-amber-300">{reason}</span>}
+            </span>
+          </label>;
+        })}
+      </div>
     </fieldset>
-    {moved.length > 0 && <div className="sm:col-span-2"><Field label={`Reason for the meter difference on ${moved.map(nozzle => nozzle.name).join(", ")}`}
-      name="gapNote" required maxLength={300} /></div>}
+    {chosen.length > 0 && <fieldset className="sm:col-span-2 space-y-2">
+      <legend className="text-sm font-medium">Opening meters</legend>
+      <div className="grid gap-3 sm:grid-cols-2">
+        {chosen.flatMap(pump => (pump.nozzles ?? []).map(nozzle => <Field key={nozzle.id} label={`${pump.name} · ${nozzle.name} (L)`}
+          type="number" min="0" step="0.001" placeholder={nozzle.lastMeter == null ? "Not recorded yet" : undefined}
+          value={openings[nozzle.id] ?? nozzle.lastMeter ?? ""} onChange={event => setOpenings(current => ({ ...current, [nozzle.id]: event.target.value }))} />))}
+      </div>
+      <p className="text-xs text-muted-foreground">Filled in from the last closing meter. Change a value only if the pump shows something different. Prices come from Fuel, Prices.</p>
+    </fieldset>}
+    {moved.length > 0 && <div className="sm:col-span-2"><Field label={`Reason the meter changed on ${moved.join(", ")}`} name="gapNote" required maxLength={300} /></div>}
+  </Form>;
+}
+
+function ShiftDetails({ shift }: { shift: Shift }) {
+  const [open, setOpen] = useState(false);
+  return <>
+    <RowAction action="view" label={`View shift for ${shift.staffName}`} onClick={() => setOpen(true)} />
+    <Dialog open={open} onOpenChange={setOpen}>
+      <DialogContent aria-describedby={undefined} className="max-h-[90vh] w-[95vw] max-w-2xl overflow-y-auto">
+        <DialogTitle>{shift.staffName} · {shift.pumpName}</DialogTitle>
+        <p className="text-sm text-muted-foreground">Opened {dateTime(shift.openedAt)} · Closed {dateTime(shift.reconciledAt ?? shift.endedAt)} · {shiftPrices(shift)} per litre</p>
+        <TableRows headings={["Pump", "Nozzle", "Opening (L)", "Closing (L)", "Sold", "Amount"]} empty="No nozzle readings were recorded for this shift."
+          rows={(shift.nozzles ?? []).map(line => ({ id: line.id, cells: [line.pumpName, line.nozzleName,
+            line.meterOpening == null ? "-" : plainNumber(Number(line.meterOpening)), line.meterClosing == null ? "-" : plainNumber(Number(line.meterClosing)),
+            line.millilitres == null ? "-" : `${litresText(line.millilitres)} L`, line.expected == null ? "-" : money(line.expected)] }))} />
+        {shift.expected != null && <Totals values={[["Net expected", shift.expected - (shift.discount ?? 0)], ["Cash", shift.cash ?? 0],
+          ["M-Pesa", shift.mpesa ?? 0], ["Variance", variance(shift)]]} />}
+      </DialogContent>
+    </Dialog>
   </>;
 }
 
-export function Fuel({ workspace, path, base, station, refresh }: Props) {
-  const [employeeId, setEmployeeId] = useState("");
-  const [pumpId, setPumpId] = useState("");
-  const [openings, setOpenings] = useState<Record<string, string>>({});
+export function useShiftHistory(path: string, shifts: Shift[], from: string, to: string) {
+  const query = new URLSearchParams(Object.entries({ from, to }).filter(([, value]) => value));
+  const history = useQuery({ queryKey: ["operations", path, "fuel-sales", "history", from, to],
+    queryFn: () => read<Shift[]>(`${path}/fuel-sales?${query}`) });
+  const merged = new Map([...(history.data ?? []), ...shifts].map(shift => [shift.id, shift]));
+  const rank = (shift: Shift) => pendingShift(shift) ? 0 : shift.reconciledAt ? 2 : 1;
+  const rows = [...merged.values()].sort((a, b) => rank(a) - rank(b) || b.openedAt.localeCompare(a.openedAt));
+  return { history, rows };
+}
+
+export function ShiftActions({ shift, workspace, path, refresh }: Pick<Props, "workspace" | "path" | "refresh"> & { shift: Shift }) {
+  if (shift.reconciledAt) return <ShiftDetails shift={shift} />;
+  return <div id={"shift-" + shift.id} className="flex flex-wrap items-center gap-1">
+    <CloseShift key={shift.submittedAt ?? shift.id} shift={shift} path={path} refresh={refresh} />
+    <InvoiceForm path={path} workspace={workspace} refresh={refresh} shift={shift} />
+    {!pendingShift(shift) && <RecordActions path={path} kind="shift" id={shift.id} title={shift.pumpName + " · " + shift.staffName} refresh={refresh} />}
+  </div>;
+}
+
+export function Fuel(props: Props) {
+  const { workspace, path, base, refresh } = props;
   const { pumps, shifts } = workspace;
   const staff = staffFor(workspace.staff, "Fuel");
-  const assignment = staff.find(person => person.id === employeeId)?.pumpIds ?? [];
-  const occupied = new Set(shifts.filter(shift => !shift.endedAt).map(shift => shift.pumpId));
-  const availablePumps = pumps.filter(pump => !occupied.has(pump.id) && !!pump.nozzles?.length && (!assignment.length || assignment.includes(pump.id)));
-  const selectedPump = availablePumps.find(pump => pump.id === pumpId);
   const pending = shifts.filter(pendingShift);
-  const [filter, setFilter] = useState<Record<string, string>>({});
-  const ordered = [...shifts].sort((a, b) => Number(pendingShift(b)) - Number(pendingShift(a))).filter(shift =>
-    (!filter.pumpId || shift.pumpId === filter.pumpId) && (!filter.fuelType || shift.fuelType === filter.fuelType) &&
-    (!filter.employeeId || shift.employeeId === filter.employeeId) && (!filter.status || shiftStatus(shift) === filter.status));
-  const canOpen = pumps.some(pump => !occupied.has(pump.id) && !!pump.nozzles?.length) && !!staff.length && !pending.length;
+  const [filter, setFilter] = useState<Record<string, string>>({ from: today(), to: today() });
+  const { history, rows } = useShiftHistory(path, shifts, filter.from ?? "", filter.to ?? "");
+  const ordered = rows.filter(shift => (!filter.pumpId || shiftPumpIds(shift).includes(filter.pumpId)) &&
+    (!filter.fuelType || shift.fuelType.includes(filter.fuelType)) && (!filter.employeeId || shift.employeeId === filter.employeeId) &&
+    (!filter.status || shiftStatus(shift) === filter.status));
   return <div className="space-y-5">
     {pending.length > 0 && <p className="rounded-lg border border-destructive/40 bg-destructive/10 p-3 text-sm" role="status">
-      New fuel shifts are blocked. Resolve the variance for {pending.map(shift => <a key={shift.id} className="mr-2 underline" href={"#shift-" + shift.id}>{shift.pumpName}</a>)}
+      New fuel shifts are blocked until the variance is resolved for {pending.map(shift => <a key={shift.id} className="mr-2 font-medium underline" href={"#shift-" + shift.id}>{shift.staffName} ({shift.pumpName})</a>)}
     </p>}
-    <Panel title="Current shifts" actions={<>
-      <CsvImport kind="closeouts" path={path} refresh={refresh} />
-        <Form label="Open shift" disabled={!canOpen} success="Shift opened and staff clocked in." onSave={async fields => {
-          const pick = (prefix: string) => Object.fromEntries(Object.entries(fields)
-            .filter(([key, value]) => key.startsWith(prefix) && value !== "").map(([key, value]) => [key.slice(prefix.length), value]));
-          await write(`${path}/shifts`, { employeeId: fields.employeeId, pumpId: fields.pumpId, gapNote: fields.gapNote,
-            prices: pick("price:"), openings: pick("opening:"),
-            plannedEnd: fields.plannedEnd ? `${fields.plannedEnd}:00+03:00` : undefined });
-          setEmployeeId("");
-          setPumpId("");
-          setOpenings({});
-          await refresh();
-        }}>
-          {station && <p className="sm:col-span-2 text-sm text-muted-foreground">Station: {station}</p>}
-          <Choice label="Staff member" name="employeeId" placeholder="Select staff member" options={staff}
-            value={employeeId} onChange={value => { setEmployeeId(value); setPumpId(""); setOpenings({}); }} />
-          <Choice label="Pump" name="pumpId" placeholder="Select pump" value={selectedPump ? pumpId : ""}
-            onChange={value => { setPumpId(value); setOpenings({}); }}
-            options={availablePumps.map(pump => ({ ...pump, name: `${pump.name} · ${pump.fuelType}` }))} />
-          {!!employeeId && !availablePumps.length && <p className="sm:col-span-2 text-sm text-muted-foreground">No eligible pumps are available for this staff member.</p>}
-          {selectedPump && <OpeningFields pump={selectedPump} openings={openings}
-            onOpening={(id, value) => setOpenings(current => ({ ...current, [id]: value }))} />}
-          <Field label="Planned end (Kenya time, optional)" name="plannedEnd" type="datetime-local" />
-        </Form>
+    <Panel title="Shifts" actions={<>
+      <Export name={`fuel-shifts-${filter.from || "all"}-${filter.to || "all"}`} columns={shiftColumns} rows={ordered} title="Fuel shifts" />
+      <OpenShift {...props} />
     </>}>
       {(!pumps.length || !staff.length) && <p className="mb-3 text-sm text-muted-foreground">
-        <Link className="underline" to={`${base}/fuel?fuel=Pumps`}>Add a pump</Link> and
-        {" "}<Link className="underline" to={`${base}/staff`}>add a Fuel staff member</Link> to open a shift.
+        <Link className="underline" to={`${base}/fuel?fuel=${encodeURIComponent("Pumps & nozzles")}`}>Add a pump</Link>,
+        {" "}<Link className="underline" to={`${base}/staff`}>add a Fuel staff member</Link> and
+        {" "}<Link className="underline" to={`${base}/fuel?fuel=Prices`}>set fuel prices</Link> to open a shift.
       </p>}
-      {pumps.length > 0 && pumps.every(pump => occupied.has(pump.id)) && <p className="mb-3 text-sm text-muted-foreground">All pumps have an active shift.</p>}
-      {shifts.length > 0 && <FilterBar values={filter} onChange={setFilter} specs={[
+      <FilterBar values={filter} onChange={setFilter} specs={[
+        { key: "from", label: "From" }, { key: "to", label: "To" },
         { key: "pumpId", label: "Pump", all: "All pumps", options: pumps.map(pump => ({ id: pump.id, name: pump.name })) },
-        { key: "fuelType", label: "Fuel type", all: "All fuel types", options: NamedOptions(["Diesel", "Petrol", "Kerosene"]) },
+        { key: "fuelType", label: "Fuel type", all: "All fuel types", options: NamedOptions(fuelTypes) },
         { key: "employeeId", label: "Staff", all: "All staff", options: staff },
-        { key: "status", label: "Status", all: "All statuses", options: NamedOptions(["Open", "Variance pending"]) },
-      ]} />}
-      <DataTable headings={["Pump", "Staff", "Status", "Variance", "Action"]}
-        empty={shifts.length ? "No shifts match these filters." : "No open shifts or pending variances."} rows={ordered.map(shift => ({
-          id: shift.id, cells: [shift.pumpName + " · " + shift.fuelType, shift.staffName, shiftStatus(shift), pendingShift(shift) ? <VarianceCell value={variance(shift)} /> : "—",
-            <div id={"shift-" + shift.id} className="flex flex-wrap gap-1">
-              <CloseShift key={shift.submittedAt ?? shift.id} shift={shift} path={path} refresh={refresh} />
-              <InvoiceForm path={path} workspace={workspace} refresh={refresh} shift={shift} />
-              {!pendingShift(shift) && <RecordActions path={path} kind="shift" id={shift.id} title={shift.pumpName + " · " + shift.staffName} refresh={refresh} />}
-              <Button size="sm" variant="ghost" onClick={async () => {
-                try { await navigator.clipboard.writeText(shift.id); toast.success("Shift ID copied."); }
-                catch { toast.info(`Shift ID: ${shift.id}`); }
-              }}>Copy ID</Button>
-            </div>],
+        { key: "status", label: "Status", all: "All statuses", options: NamedOptions(["Open", "Variance pending", "Closed"]) },
+      ]} />
+      {history.error && <p role="alert" className="mb-3 text-sm text-destructive">{errorMessage(history.error)}</p>}
+      <DataTable alwaysPaginate headings={["Opened", "Staff", "Pumps", "Status", "Litres", "Net sales", "Variance", "Action"]}
+        empty={history.isLoading ? "Loading shifts…" : "No shifts in this period. Open and pending shifts always show here."} rows={ordered.map(shift => ({
+          id: shift.id, cells: [dateTime(shift.openedAt), shift.staffName, `${shift.pumpName} · ${shift.fuelType}`, <StatusPill shift={shift} />,
+            shift.millilitres == null ? "-" : litresText(shift.millilitres),
+            shift.expected == null ? "-" : money(shift.expected - (shift.discount ?? 0)),
+            shift.expected == null ? "-" : <VarianceCell value={variance(shift)} />,
+            <ShiftActions shift={shift} workspace={workspace} path={path} refresh={refresh} />],
         }))} />
     </Panel>
   </div>;
+}
+
+export function StatusPill({ shift }: { shift: Shift }) {
+  const status = shiftStatus(shift);
+  const tone = status === "Closed" ? "bg-muted text-muted-foreground" : status === "Open"
+    ? "bg-teal-600/10 text-teal-800 dark:text-teal-200" : "bg-red-500/10 text-red-800 dark:text-red-200";
+  return <span className={`inline-flex whitespace-nowrap rounded-full px-2 py-0.5 text-xs font-medium ${tone}`}>{status}</span>;
 }
 
 export function FuelSales({ workspace, path }: Props) {
@@ -208,7 +309,7 @@ export function FuelSales({ workspace, path }: Props) {
     if (!filters.fuelType || type === filters.fuelType) byFuel.set(type, (byFuel.get(type) ?? 0) + millilitres);
   }
 
-  return <Panel title="Fuel sales" actions={<Export name={`fuel-sales-${filters.from || "all"}-${filters.to || "all"}`} columns={shiftColumns} rows={rows} />}>
+  return <Panel title="Fuel sales" actions={<Export name={`fuel-sales-${filters.from || "all"}-${filters.to || "all"}`} columns={shiftColumns} rows={rows} title="Fuel sales" />}>
     <div className="space-y-4">
       <div className="flex flex-wrap items-end gap-3">
         <div className="w-40"><Field label="From" type="date" value={filters.from} max={filters.to || undefined} onChange={event => update("from")(event.target.value)} /></div>
@@ -238,54 +339,76 @@ export function FuelSales({ workspace, path }: Props) {
   </Panel>;
 }
 
-type NozzleDraft = { key: number; name: string; fuelType: string; meter: string };
-const meterText = (value: string | null) => value == null ? "meter not set" : `meter ${Number(value).toLocaleString("en-KE", { minimumFractionDigits: 3 })} L`;
+const meterText = (value: string | null) => value == null ? "meter not set" : `${Number(value).toLocaleString("en-KE", { minimumFractionDigits: 1, maximumFractionDigits: 3 })} L`;
 
-function NozzleFields({ nozzle }: { nozzle?: Nozzle }) {
-  return <>
-    <Field label="Nozzle name" name="name" required maxLength={40} placeholder="N1" defaultValue={nozzle?.name} />
-    <Choice label="Fuel type" name="fuelType" options={NamedOptions(fuelTypes)} defaultValue={nozzle?.fuelType} />
-    <Field label="Current meter (L, optional)" name="meter" type="number" min="0" step="0.001" defaultValue={nozzle?.lastMeter ?? ""} />
-    <p className="sm:col-span-2 text-sm text-muted-foreground">The meter becomes the opening reading for the next shift on this nozzle.</p>
-  </>;
+function StartingMeters({ count, first, values, onChange }: { count: number; first: number; values: string[]; onChange: (values: string[]) => void }) {
+  if (count < 1) return null;
+  return <fieldset className="sm:col-span-2 space-y-2">
+    <legend className="text-sm font-medium">Current meter on each new nozzle (optional)</legend>
+    <div className="grid gap-3 sm:grid-cols-3">
+      {Array.from({ length: count }, (_, index) => <Field key={index} label={`Nozzle ${first + index} (L)`} type="number" min="0" step="0.001"
+        value={values[index] ?? ""} onChange={event => { const next = [...values]; next[index] = event.target.value; onChange(next); }} />)}
+    </div>
+    <p className="text-xs text-muted-foreground">The meter becomes the opening reading for the first shift. Leave it blank to enter it when opening the shift.</p>
+  </fieldset>;
 }
 
-function AddPump({ path, refresh }: Pick<Props, "path" | "refresh">) {
-  const fresh = (key: number): NozzleDraft => ({ key, name: `N${key}`, fuelType: "Petrol", meter: "" });
-  const [drafts, setDrafts] = useState<NozzleDraft[]>([fresh(1)]);
-  const update = (key: number, change: Partial<NozzleDraft>) => setDrafts(drafts.map(draft => draft.key === key ? { ...draft, ...change } : draft));
-  return <Form label="Add pump" success="Pump added." onSave={async fields => {
-    await write(`${path}/pumps`, { name: fields.name, nozzles: drafts.map(({ name, fuelType, meter }) => ({ name, fuelType, meter })) });
-    setDrafts([fresh(1)]);
+const nozzleCount = (value: string, limit: number) => Math.min(limit, Math.max(0, Math.floor(Number(value) || 0)));
+
+export function AddPump({ path, refresh, variant = "default" }: Pick<Props, "path" | "refresh"> & { variant?: "default" | "outline" }) {
+  const [count, setCount] = useState("1");
+  const [meters, setMeters] = useState<string[]>([]);
+  const total = nozzleCount(count, 12);
+  return <Form label="Add pump" variant={variant} success="Pump added." onSave={async fields => {
+    await write(`${path}/pumps`, { name: fields.name, fuelType: fields.fuelType, nozzleCount: total, meters: meters.slice(0, total) });
+    setCount("1");
+    setMeters([]);
     await refresh();
   }}>
-    <Field label="Pump name" name="name" required maxLength={120} placeholder="Pump A" />
-    <div className="sm:col-span-2 space-y-3">
-      {drafts.map(draft => <fieldset key={draft.key} className="grid gap-3 rounded-md border p-3 sm:grid-cols-[1fr_1fr_1fr_auto]">
-        <legend className="px-1 text-sm font-medium">Nozzle</legend>
-        <Field label="Name" required maxLength={40} value={draft.name} onChange={event => update(draft.key, { name: event.target.value })} />
-        <Choice label="Fuel type" options={NamedOptions(fuelTypes)} value={draft.fuelType} onChange={fuelType => update(draft.key, { fuelType })} />
-        <Field label="Current meter (L)" type="number" min="0" step="0.001" value={draft.meter} onChange={event => update(draft.key, { meter: event.target.value })} />
-        <Button type="button" variant="ghost" size="sm" className="self-end" disabled={drafts.length === 1}
-          onClick={() => setDrafts(drafts.filter(item => item.key !== draft.key))}>Remove</Button>
-      </fieldset>)}
-      <Button type="button" variant="outline" size="sm" disabled={drafts.length >= 12}
-        onClick={() => setDrafts([...drafts, fresh(Math.max(...drafts.map(draft => draft.key)) + 1)])}>Add another nozzle</Button>
-    </div>
+    <Field label="Pump name" name="name" required maxLength={120} placeholder="Pump 1" />
+    <Choice label="Fuel type" name="fuelType" options={NamedOptions(fuelTypes)} placeholder="Select fuel type" />
+    <Field label="Number of nozzles" type="number" min="1" max="12" step="1" required value={count} onChange={event => setCount(event.target.value)} />
+    <p className="self-end pb-2 text-sm text-muted-foreground">Every nozzle on a pump dispenses the pump's fuel. Nozzles are named N1, N2 and so on.</p>
+    <StartingMeters count={total} first={1} values={meters} onChange={setMeters} />
+  </Form>;
+}
+
+function EditPump({ pump, path, refresh, locked }: Pick<Props, "path" | "refresh"> & { pump: Pump; locked: boolean }) {
+  const existing = pump.nozzles?.length ?? 0;
+  const [count, setCount] = useState("0");
+  const [meters, setMeters] = useState<string[]>([]);
+  const adding = nozzleCount(count, 12 - existing);
+  return <Form rowAction="edit" trigger={`Edit ${pump.name}`} label="Save pump" success="Pump updated." onSave={async fields => {
+    await write(`${path}/pumps/${pump.id}/settings`, { name: fields.name, fuelType: fields.fuelType ?? pump.fuelType,
+      addMeters: Array.from({ length: adding }, (_, index) => meters[index] ?? "") });
+    setCount("0");
+    setMeters([]);
+    await refresh();
+  }}>
+    <Field label="Pump name" name="name" required maxLength={120} defaultValue={pump.name} />
+    {locked ? <>
+      <input type="hidden" name="fuelType" value={pump.fuelType} />
+      <Field label="Fuel type" value={pump.fuelType} readOnly />
+      <p className="sm:col-span-2 text-sm text-amber-800 dark:text-amber-300">This pump is on an open shift. Close the shift to change its fuel type or add nozzles.</p>
+    </> : <>
+      <Choice label="Fuel type" name="fuelType" options={NamedOptions(fuelTypes)} defaultValue={pump.fuelType} />
+      <Field label={`Add nozzles (has ${existing} of 12)`} type="number" min="0" max={12 - existing} step="1" value={count} onChange={event => setCount(event.target.value)} />
+      <p className="self-end pb-2 text-sm text-muted-foreground">Changing the fuel type changes every nozzle on this pump.</p>
+      <StartingMeters count={adding} first={existing + 1} values={meters} onChange={setMeters} />
+    </>}
   </Form>;
 }
 
 function NozzleList({ pump, path, refresh, locked }: Pick<Props, "path" | "refresh"> & { pump: Pump; locked: boolean }) {
-  if (!pump.nozzles?.length) return <span className="text-sm text-destructive">No nozzles. Add one to open shifts.</span>;
-  return <ul className="space-y-1">
-    {pump.nozzles.map(nozzle => <li key={nozzle.id} className="flex flex-wrap items-center gap-2">
+  if (!pump.nozzles?.length) return <span className="text-sm text-destructive">No nozzles. Edit the pump to add one.</span>;
+  return <ul className="flex flex-wrap gap-2">
+    {pump.nozzles.map(nozzle => <li key={nozzle.id} className="inline-flex items-center gap-2 rounded-md border bg-muted/30 py-0.5 pl-2 pr-1">
       <span className="font-medium">{nozzle.name}</span>
-      <span>{nozzle.fuelType}</span>
       <span className="text-xs tabular-nums text-muted-foreground">{meterText(nozzle.lastMeter)}</span>
       {!locked && <>
         <Form rowAction="edit" trigger={`Edit nozzle ${nozzle.name}`} label="Save nozzle" success="Nozzle updated."
           onSave={async fields => { await write(`${path}/maintain/nozzle/${nozzle.id}/edit`, fields); await refresh(); }}>
-          <p className="sm:col-span-2 text-sm text-muted-foreground">{pump.name}</p>
+          <p className="sm:col-span-2 text-sm text-muted-foreground">{pump.name} · {pump.fuelType}</p>
           <NozzleFields nozzle={nozzle} />
         </Form>
         <RecordActions path={path} kind="nozzle" id={nozzle.id} title={`${pump.name} · ${nozzle.name}`} refresh={refresh} />
@@ -294,24 +417,28 @@ function NozzleList({ pump, path, refresh, locked }: Pick<Props, "path" | "refre
   </ul>;
 }
 
+function NozzleFields({ nozzle }: { nozzle: Nozzle }) {
+  return <>
+    <Field label="Nozzle name" name="name" required maxLength={40} defaultValue={nozzle.name} />
+    <Field label="Current meter (L, optional)" name="meter" type="number" min="0" step="0.001" defaultValue={nozzle.lastMeter ?? ""} />
+    <p className="sm:col-span-2 text-sm text-muted-foreground">The meter becomes the opening reading for the next shift on this nozzle.</p>
+  </>;
+}
+
 export function Pumps({ workspace, path, refresh }: Props) {
   const { pumps, shifts } = workspace;
-  return <Panel title="Pumps" actions={<AddPump path={path} refresh={refresh} />}>
-    <DataTable headings={["Pump", "Nozzles", "Status", "Action"]} rows={pumps.map(pump => {
-      const shift = shifts.find(item => item.pumpId === pump.id);
-      return { id: pump.id, cells: [pump.name, <NozzleList pump={pump} path={path} refresh={refresh} locked={!!shift} />,
-        shift ? shiftStatus(shift) : "Available",
+  return <Panel title="Pumps & nozzles" actions={<AddPump path={path} refresh={refresh} />}>
+    <DataTable headings={["Pump", "Fuel", "Nozzles and meters", "Status", "Action"]} rows={pumps.map(pump => {
+      const shift = pumpShift(shifts, pump.id);
+      return { id: pump.id, cells: [pump.name, pump.fuelType, <NozzleList pump={pump} path={path} refresh={refresh} locked={!!shift} />,
+        shift ? pendingShift(shift) ? "Variance pending" : `On shift · ${shift.staffName}` : "Available",
         <div className="flex flex-wrap items-center gap-1">
-          {!shift && <Form variant="outline" trigger="Add nozzle" label="Save nozzle" success="Nozzle added."
-            onSave={async fields => { await write(`${path}/pumps/${pump.id}/nozzles`, fields); await refresh(); }}>
-            <p className="sm:col-span-2 text-sm text-muted-foreground">{pump.name}</p>
-            <NozzleFields />
-          </Form>}
-          <RecordActions path={path} kind="pump" id={pump.id} title={pump.name} refresh={refresh} fields={{ name: pump.name }} />
+          <EditPump key={`${pump.id}:${pump.nozzles?.length}`} pump={pump} path={path} refresh={refresh} locked={!!shift} />
+          {!shift && <RecordActions path={path} kind="pump" id={pump.id} title={pump.name} refresh={refresh} />}
         </div>] };
-    })} empty="No pumps added." />
-    {pumps.some(pump => shifts.some(shift => shift.pumpId === pump.id)) &&
-      <p className="mt-3 text-sm text-muted-foreground">Nozzles on a pump with an active shift can be changed after the shift is reconciled.</p>}
+    })} empty="No pumps added yet." />
+    {pumps.some(pump => pumpShift(shifts, pump.id)) &&
+      <p className="mt-3 text-sm text-muted-foreground">Nozzles on a pump with an open shift can be changed once the shift is closed.</p>}
   </Panel>;
 }
 
@@ -331,26 +458,23 @@ function StaffFields({ person }: { person?: StaffMember }) {
 
 export function Staff({ workspace, path, refresh }: Props) {
   const [module, setModule] = useState("");
-  const { staff, clocks, shifts, pumps } = workspace;
+  const { staff, clocks, shifts } = workspace;
   const rows = staff.filter(person => !module || (person.module ?? "Fuel") === module);
   return <Panel title="Staff" actions={<Form label="Add staff" success="Staff member added."
     onSave={async fields => { await write(`${path}/staff`, fields); await refresh(); }}><StaffFields /></Form>}>
     <div className="mb-3 w-48"><Choice label="Module" optional value={module} onChange={setModule}
       options={[{ id: "", name: "All modules" }, ...NamedOptions(staffModules)]} /></div>
-    <DataTable empty="Add your first staff member." headings={["Name", "Module", "Phone", "Assigned pumps", "Now", "Action"]}
+    <DataTable empty="Add your first staff member." headings={["Name", "Module", "Phone", "Now", "Action"]}
       rows={rows.map(person => {
-        const fuel = (person.module ?? "Fuel") === "Fuel";
         const shift = shifts.find(item => item.employeeId === person.id && !item.endedAt);
         const clock = clocks.find(entry => entry.employeeId === person.id);
         return { id: person.id, cells: [person.name, person.module ?? "Fuel", person.phone || "—",
-          fuel ? pumps.filter(pump => person.pumpIds?.includes(pump.id)).map(pump => pump.name).join(", ") || "Any pump" : "—",
           shift ? `On shift · ${shift.pumpName}` : clock ? `Clocked in ${dateTime(clock.clockIn)}` : "Off duty",
           <div className="flex flex-wrap items-center gap-1">
             <Form rowAction="edit" trigger={`Edit ${person.name}`} label="Save changes" success="Staff member updated."
               onSave={async fields => { await write(`${path}/maintain/staff/${person.id}/edit`, fields); await refresh(); }}>
               <StaffFields person={person} />
             </Form>
-            {fuel && <PumpAssignment key={`${person.id}:${person.pumpIds?.join(",")}`} person={person} pumps={pumps} path={path} refresh={refresh} />}
             <RecordActions path={path} kind="staff" id={person.id} title={person.name} refresh={refresh} />
           </div>] };
       })} />
@@ -417,26 +541,4 @@ export function Attendance({ workspace, path, base, refresh }: Props) {
       </div>}
     </Panel>
   </div>;
-}
-
-function PumpAssignment({ person, pumps, path, refresh }: {
-  person: StaffMember; pumps: Workspace["pumps"]; path: string; refresh: Props["refresh"];
-}) {
-  const [selected, setSelected] = useState(person.pumpIds ?? []);
-  return <Form trigger="Assign pumps" label="Save assignment" disabled={!pumps.length}
-    success="Pump assignments saved." onSave={async () => {
-      await write(`${path}/staff/${person.id}/pumps`, { pumpIds: selected });
-      await refresh();
-    }}>
-    <fieldset className="sm:col-span-2 space-y-2">
-      <legend className="mb-2 font-medium">Pumps for {person.name}</legend>
-      {pumps.map(pump => <label key={pump.id} className="flex items-center gap-2">
-        <input type="checkbox" checked={selected.includes(pump.id)} onChange={event => {
-          setSelected(event.target.checked ? [...selected, pump.id] : selected.filter(id => id !== pump.id));
-        }} />
-        {pump.name} · {pump.fuelType}
-      </label>)}
-      <p className="text-sm text-muted-foreground">Clear all selections to allow this staff member to use any station pump.</p>
-    </fieldset>
-  </Form>;
 }

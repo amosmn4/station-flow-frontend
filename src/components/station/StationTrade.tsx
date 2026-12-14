@@ -4,7 +4,7 @@ import { toast } from "sonner";
 import { Choice, Empty, Field, Form, NamedOptions, Panel, ModuleTabs, Pager, errorMessage } from "./StationControls";
 import { ReferenceField, StockCatalogue, useWork, workFieldTools, workTabs } from "./StationWork";
 import { RecordActions } from "./RecordActions";
-import { TransactionTable, Reports } from "./StationReports";
+import { Export, TransactionTable, Reports, transactionColumns } from "./StationReports";
 import { modules, read, write, type Module, type Stock, type Staff, type Transaction } from "./operations";
 import { workCatalog, type WorkKind } from "./workCatalog";
 
@@ -172,6 +172,16 @@ export function History({ path, module, group, refresh }: { path: string; module
     setFilters(previous => ({ ...previous, [key]: value }));
   }
   const params = new URLSearchParams({ ...filters, page: String(page) });
+  async function everything() {
+    const rows: Transaction[] = [];
+    for (let next = 1; next <= 100; next++) {
+      const batch = await read<{ rows: Transaction[]; total: number }>(`${path}/transactions?${new URLSearchParams({ ...filters, size: "50", page: String(next) })}`);
+      rows.push(...batch.rows);
+      if (rows.length >= batch.total || !batch.rows.length) break;
+    }
+    return rows;
+  }
+  const label = group === "sales" ? "sales" : group === "production" ? "production" : "stock-movements";
   const history = useQuery({
     queryKey: ["operations", path, "transactions", params.toString()],
     queryFn: () => read<{ rows: Transaction[]; total: number }>(`${path}/transactions?${params}`),
@@ -185,6 +195,8 @@ export function History({ path, module, group, refresh }: { path: string; module
       <Field label="To date" type="date" value={filters.to} onChange={e => update("to", e.target.value)} />
       {group === "movements" && <Choice label="Movement type" value={filters.kind} onChange={v => update("kind", v)}
         options={[{id: "movements", name: "All movements"}, {id: "stock_in", name: "Stock received"}, {id:"stock_out", name:"Stock removed"}, {id:"sold", name:"Stock sold"}]} />}
+      <div className="ml-auto"><Export name={`${module === "all" ? "all-modules" : module.toLowerCase().replace(/\s+/g, "-")}-${label}-${filters.from || "all"}-${filters.to || "all"}`}
+        columns={transactionColumns} rows={history.data?.rows ?? []} load={everything} title={`${module === "all" ? "All modules" : module} ${label.replace("-", " ")}`} /></div>
     </div>
     {history.isFetching && <Empty>Loading records…</Empty>}
     {history.error && <p role="alert" className="text-sm text-destructive">{errorMessage(history.error)}</p>}
