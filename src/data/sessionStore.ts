@@ -4,7 +4,7 @@ export interface SessionUser {
   id: string;
   name: string;
   email: string;
-  activeRole: "Admin" | "Manager";
+  activeRole: "Admin" | "Manager" | "SystemAdmin";
   hasPin: boolean;
 }
 

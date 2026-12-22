@@ -5,7 +5,7 @@ import { api } from "@/lib/api";
 import { Button } from "@/components/ui/button";
 import { toast } from "sonner";
 import { ChevronDown, Download } from "lucide-react";
-import type { ExportColumn } from "@/lib/exportCsv";
+import type { ExportColumn, ExportSection } from "@/lib/exportCsv";
 import { Choice, DataTable, Empty, Field, Form, NamedOptions, Panel, RowAction, TableRows, Totals, VarianceCell, errorMessage } from "./StationControls";
 import { dateTime, modules, money, nozzleReadings, pendingShift, read, shiftPrices, shiftStatus, submitted, today, transactionLabel, variance, write,
   type Module, type Pump, type Report, type Shift, type Staff, type Transaction } from "./operations";
@@ -20,7 +20,7 @@ function safeCsv(value: string | number | null | undefined) {
   return typeof value === "string" && /^[\s\uFEFF]*[=+@-]/.test(value) ? `'${value}` : value;
 }
 
-export function Export<T>({ name, rows, columns, title, load }: { name: string; rows: T[]; columns: ExportColumn<T>[]; title?: string; load?: () => Promise<T[]> }) {
+export function Export<T>({ name, rows, columns, title, subtitle, load, sections, label = "Download" }: { name: string; rows: T[]; columns: ExportColumn<T>[]; title?: string; subtitle?: string; load?: () => Promise<T[]>; sections?: () => ExportSection[]; label?: string }) {
   const [busy, setBusy] = useState("");
   const [open, setOpen] = useState(false);
   const box = useRef<HTMLDivElement>(null);
@@ -33,17 +33,25 @@ export function Export<T>({ name, rows, columns, title, load }: { name: string; 
     document.addEventListener("keydown", close);
     return () => { document.removeEventListener("mousedown", close); document.removeEventListener("keydown", close); };
   }, [open]);
-  async function download(format: "csv" | "xlsx" | "pdf") {
+  async function download(format: "csv" | "xlsx" | "pdf" | "doc") {
     setOpen(false);
     setBusy(format);
     try {
+      const files = await import("@/lib/exportCsv");
+      if (sections) {
+        const parts = sections();
+        if (!parts.some(part => part.rows.length)) throw new Error("There are no records to download for this period.");
+        const clean = format === "csv" || format === "xlsx" ? parts.map(part => ({ ...part, columns: part.columns.map(column => ({ ...column, value: (row: unknown) => safeCsv(column.value(row)) })) })) : parts;
+        await files.exportPack(format, name, title ?? name, subtitle ?? "", clean);
+        return;
+      }
       const data = load ? await load() : rows;
       if (!data.length) throw new Error("There are no records to download for these filters.");
-      const files = await import("@/lib/exportCsv");
       const safe = columns.map(column => ({ ...column, value: (row: T) => safeCsv(column.value(row)) }));
       if (format === "csv") files.exportToCsv(name, data, safe);
-      if (format === "xlsx") await files.exportToExcel(name, data, safe, title);
-      if (format === "pdf") await files.exportToPdf(name, data, columns, title);
+      if (format === "xlsx") await files.exportToExcel(name, data, safe, title, subtitle);
+      if (format === "pdf") await files.exportToPdf(name, data, columns, title, subtitle);
+      if (format === "doc") files.exportToWord(name, data, columns, title, subtitle);
     } catch (error) {
       toast.error(errorMessage(error));
     } finally {
@@ -52,10 +60,10 @@ export function Export<T>({ name, rows, columns, title, load }: { name: string; 
   }
   return <div ref={box} className="relative inline-block">
     <Button variant="outline" size="sm" disabled={!!busy} aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen(!open)}>
-      <Download className="h-4 w-4" aria-hidden="true" />{busy ? "Preparing…" : "Download"}<ChevronDown className="h-4 w-4" aria-hidden="true" />
+      <Download className="h-4 w-4" aria-hidden="true" />{busy ? "Preparing…" : label}<ChevronDown className="h-4 w-4" aria-hidden="true" />
     </Button>
     {open && <div role="menu" className="absolute right-0 z-50 mt-1 w-44 rounded-md border bg-popover p-1 text-sm shadow-md">
-      {([["pdf", "PDF document"], ["csv", "CSV file"], ["xlsx", "Excel workbook"]] as const).map(([format, label]) =>
+      {([["pdf", "PDF document"], ["xlsx", "Excel workbook"], ["doc", "Word document"], ["csv", "CSV file"]] as const).map(([format, label]) =>
         <button key={format} type="button" role="menuitem" className="flex w-full items-center rounded px-2 py-1.5 text-left hover:bg-muted focus:bg-muted focus:outline-none"
           onClick={() => download(format)}>{label}</button>)}
     </div>}

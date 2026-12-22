@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, type CSSProperties } from "react";
 import { SidebarProvider, SidebarTrigger } from "@/components/ui/sidebar";
 import { AppSidebar } from "./AppSidebar";
 import { Outlet } from "react-router-dom";
@@ -10,6 +10,7 @@ import { SecuritySettingsModal } from "@/components/auth/SecuritySettingsModal";
 import { useSession } from "@/data/sessionStore";
 import { useTheme } from "@/lib/theme";
 import { toast } from "sonner";
+import { StationSwitcher, TopPeriod } from "@/components/station/stationSelection";
 
 export function AppLayout() {
   const { logout, lock, isLocked } = useAuth();
@@ -23,14 +24,15 @@ export function AppLayout() {
   }
 
   return (
-    <SidebarProvider>
+    <SidebarProvider style={{ "--sidebar-width": "13.5rem" } as CSSProperties}>
       <div className="min-h-screen flex w-full">
         <AppSidebar />
         <div className="flex-1 flex flex-col min-w-0">
-          <header className="h-14 flex items-center justify-between border-b border-border bg-card/50 backdrop-blur-sm px-4 shrink-0">
-            <div className="flex items-center gap-3">
+          <header className="sticky top-0 z-30 h-14 flex items-center justify-between gap-3 border-b border-border bg-card px-4 shrink-0">
+            <div className="flex min-w-0 items-center gap-3">
               <SidebarTrigger className="text-muted-foreground hover:text-foreground" />
-
+              <StationSwitcher />
+              <TopPeriod />
             </div>
             <div className="flex items-center gap-2">
               <Button

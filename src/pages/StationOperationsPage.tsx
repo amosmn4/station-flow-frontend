@@ -9,15 +9,26 @@ import { useAppPaths } from "@/hooks/useAppPaths";
 import { useSession } from "@/data/sessionStore";
 import { Choice, DataTable, Empty, Field, Form, ModuleTabs, Panel, RowAction, errorMessage } from "@/components/station/StationControls";
 import { RecordActions } from "@/components/station/RecordActions";
-import { Attendance, Fuel, FuelSales, Pumps, Staff } from "@/components/station/FuelStaff";
-import { FuelOverview, FuelPrices } from "@/components/station/FuelOverview";
 import { Finance, Reports } from "@/components/station/StationReports";
 import { BusinessLedger } from "@/components/station/BusinessLedger";
-import { StationDashboard } from "@/components/station/StationDashboard";
 import { StockCatalogue, workTabs } from "@/components/station/StationWork";
 import { History, QuickEntry, StationTrade, hasQuickEntry } from "@/components/station/StationTrade";
 import { read, sectionModules, staffFor, write, type StationList, type Workspace } from "@/components/station/operations";
-import { autoServices, navigation, overview, stationsPage } from "@/components/station/navigation";
+import { autoServices, financePages, fuelPages, navigation, overview, pageArea, peoplePages, soonSections, stationsPage, systemPage } from "@/components/station/navigation";
+import { SystemPage } from "@/components/access/SystemPage";
+import { UsersPage } from "@/components/access/UsersPage";
+import { useAccess } from "@/components/access/access";
+import { Notice } from "@/components/fuel/FuelUi";
+import { FuelHome, ShiftHistory } from "@/components/fuel/FuelHome";
+import { OpenShiftPage } from "@/components/fuel/OpenShiftPage";
+import { CloseShiftPage, ShiftPage } from "@/components/fuel/CloseShiftPage";
+import { ClientAccounts, FleetClients } from "@/components/fuel/FleetPages";
+import { Purchases, Suppliers } from "@/components/fuel/SupplyPages";
+import { BalanceSheet, FuelReports } from "@/components/fuel/FuelReports";
+import { FuelSetup, StaffPage } from "@/components/fuel/FuelSetup";
+import { ComingSoon } from "@/components/fuel/ComingSoon";
+import { PeriodPicker } from "@/components/fuel/Period";
+import { useStationSelection } from "@/components/station/stationSelection";
 
 function Setup({ data, onSelect, refresh, base, actionsOnly = false, selected = "", overviewActions = false }: {
   data: StationList; onSelect: (id: string) => void; refresh: () => Promise<unknown>; base: string; actionsOnly?: boolean; selected?: string; overviewActions?: boolean;
@@ -94,67 +105,75 @@ export default function StationOperationsPage() {
   const { section = "" } = useParams();
   const [params] = useSearchParams();
   const service = autoServices.find(item => item.id === params.get("service")) ?? autoServices[0];
-  const page = [overview, stationsPage, ...navigation].find(item => item.section === section);
+  const page = [overview, stationsPage, systemPage, ...navigation].find(item => item.section === section);
   const { base } = useAppPaths();
   const { user } = useSession();
   const cache = useQueryClient();
-  const [selection, setSelection] = useState(() => sessionStorage.getItem(`operations.station.${user.id}`) ?? "");
-  const list = useQuery({ queryKey: ["operations", "stations", user.id], queryFn: () => read<StationList>("") });
-  const station = list.data?.stations.find(item => item.id === selection) ?? (list.data?.stations.length === 1 ? list.data.stations[0] : undefined);
+  const system = user.activeRole === "SystemAdmin";
+  const { list, station, select } = useStationSelection();
   const path = station ? `/${station.id}` : "";
-  const workspace = useQuery({ queryKey: ["operations", path, "workspace"], enabled: !!station && !!page && section !== "locations",
+  const stationless = section === "locations" || section === "users";
+  const { can, owner, loading: accessLoading } = useAccess();
+  const area = pageArea(section);
+  const permitted = !area || (area.area === "users" ? owner : can(area.area, area.level));
+  const home = [...fuelPages, ...financePages, ...peoplePages].find(item => item.area === "users" ? owner : can(item.area, item.level));
+  const workspace = useQuery({ queryKey: ["operations", path, "workspace"], enabled: !!station && !!page && !stationless && permitted,
     queryFn: () => read<Workspace>(`${path}/workspace`) });
   const refresh = () => cache.invalidateQueries({ queryKey: ["operations"] });
 
-  function select(id: string) {
-    setSelection(id);
-    sessionStorage.setItem(`operations.station.${user.id}`, id);
-  }
-
+  if (system) return section === "system" ? <ModulePageShell title={systemPage.label} description={systemPage.description} icon={systemPage.icon}><SystemPage /></ModulePageShell>
+    : <Navigate to={`${base}/system`} replace />;
+  if (section === "system") return <Navigate to={`${base}/fuel`} replace />;
   if (section === "carwash" || section === "lubricants") return <Navigate replace to={base + "/automotive?service=" + (section === "carwash" ? "Car+Wash" : "Lubricants")} />;
-  if (!page) return <Navigate to={base} replace />;
+  if (!accessLoading && (!section || !page || (!permitted && home && home.section !== section))) return <Navigate to={`${base}/${home?.section ?? "fuel"}`} replace />;
+  if (!page) return null;
   if (section === "locations" && list.data && !list.data.admin) return <Navigate to={base} replace />;
   const data = workspace.data;
   const props = data ? { workspace: data, path, base, refresh, station: station?.name } : null;
   const adminActions = list.data?.admin && (section === "locations" || !section);
   const hasStations = !!list.data?.stations.length;
-  const activityModule = section === "automotive" ? service.module : section === "inventory" ? "Inventory" : sectionModules[section];
-  return <ModulePageShell title={section === "automotive" ? service.label : page.label} description={section === "locations" ? "Register stations and assign their managers." : station?.name ?? "Select a station"} icon={page.icon}
+  const activityModule = soonSections.has(section) ? undefined : section === "automotive" ? service.module : section === "inventory" ? "Inventory" : sectionModules[section];
+  const soon = soonSections.has(section);
+  const fuelProps = { path, base, refresh, station: station?.name };
+  return <ModulePageShell title={section === "automotive" ? service.label : page.label} description={section === "locations" ? "Register stations and assign their managers." : "description" in page ? page.description : station?.name ?? "Select a station"} icon={page.icon}
     actions={<>
-      {list.data?.admin && section !== "locations" && hasStations && <Choice label="Viewing station" options={list.data.stations}
-        placeholder="Select station" value={station?.id ?? ""} onChange={select} />}
       {adminActions && <Setup data={list.data} onSelect={select} refresh={refresh} base={base} selected={station?.id} overviewActions={!section} actionsOnly />}
       {props && activityModule && hasQuickEntry(activityModule) && <QuickEntry key={activityModule} module={activityModule} stock={props.workspace.stock}
         staff={staffFor(props.workspace.staff, activityModule)} path={path} refresh={refresh} />}
-      {props && section === "fuel" && <>
-        <Button size="sm" variant="brand" asChild><Link to={base + "/inventory?inventory=Wet+stock"}>Wet stock</Link></Button>
-      </>}
+      {props && "period" in page && page.period && <div className="lg:hidden"><PeriodPicker /></div>}
     </>}>
     {list.isLoading && <Empty>Loading stations…</Empty>}
     {list.error && <p role="alert" className="text-sm text-destructive">{errorMessage(list.error)}</p>}
     {section === "locations" && list.data?.admin && <Setup data={list.data} onSelect={select} refresh={refresh} base={base} />}
-    {section !== "locations" && list.data && !station && <Panel title={hasStations ? "Choose a station" : "No station available"}>
-      {list.data.admin && hasStations ? <Empty>Select the station you want to work in.</Empty> : list.data.admin ? <Button asChild><Link to={`${base}/locations`}>Register a station</Link></Button>
-        : <Empty>Ask your administrator to assign an active station to your account.</Empty>}
+    {section === "users" && <UsersPage />}
+    {!permitted && !accessLoading && <Notice tone="bad">Your role does not include {page.label}. Ask the business owner if you need it.</Notice>}
+    {!stationless && permitted && list.data && !station && <Panel title={hasStations ? "Choose a station" : "No station available"}>
+      {hasStations ? <Empty>Select the station you want to work in.</Empty> : list.data.admin ? <Button asChild><Link to={`${base}/locations`}>Register a station</Link></Button>
+        : <Empty>Ask the business owner to assign an active station to your account.</Empty>}
     </Panel>}
-    {section !== "locations" && workspace.isFetching && !data && <Empty>Loading station records…</Empty>}
+    {!stationless && workspace.isFetching && !data && <Empty>Loading station records…</Empty>}
     {workspace.error && <p role="alert" className="text-sm text-destructive">{errorMessage(workspace.error)}</p>}
-    {props && <div key={`${path}-${section}`}>
-      {section === "" && <StationDashboard workspace={data} path={path} base={base} admin={!!list.data?.admin} />}
-      {section === "fuel" && <ModuleTabs scope="fuel" tabs={[
-        { label: "Overview", render: () => <FuelOverview {...props} /> },
-        { label: "Shifts", render: () => <Fuel {...props} /> },
-        { label: "Sales", render: () => <FuelSales {...props} /> },
-        { label: "Pumps & nozzles", render: () => <Pumps {...props} /> },
-        { label: "Meter readings", render: () => <BusinessLedger {...props} view="pumps" /> },
-        { label: "Prices", render: () => <FuelPrices {...props} /> },
-        { label: "Reports", render: () => <Reports path={path} staff={staffFor(data.staff, "Fuel")} pumps={data.pumps} module="Fuel" /> },
+    {props && permitted && !stationless && <div key={`${path}-${section}`}>
+      {section === "fuel" && <FuelHome {...fuelProps} />}
+      {section === "open-shift" && <OpenShiftPage {...fuelProps} />}
+      {section === "close-shift" && <CloseShiftPage {...fuelProps} />}
+      {section === "shifts" && <ShiftHistory {...fuelProps} />}
+      {section === "shift" && <ShiftPage {...fuelProps} />}
+      {section === "fleet" && <ModuleTabs scope="clients" tabs={[
+        { label: "Fleet clients", render: () => <FleetClients {...fuelProps} /> },
+        { label: "Accounts & payments", render: () => <ClientAccounts {...fuelProps} /> },
       ]} />}
-      {section === "staff" && <ModuleTabs scope="staff" tabs={[
-        { label: "Staff", render: () => <Staff {...props} /> },
-        { label: "Attendance", render: () => <Attendance {...props} /> },
-        { label: "Reports", render: () => <Reports path={path} staff={data.staff} mode="staff" /> },
+      {section === "accounts" && <ClientAccounts {...fuelProps} />}
+      {section === "purchases" && <ModuleTabs scope="supply" tabs={[
+        { label: "Deliveries", render: () => <Purchases {...fuelProps} /> },
+        { label: "Suppliers", render: () => <Suppliers {...fuelProps} /> },
       ]} />}
+      {section === "suppliers" && <Suppliers {...fuelProps} />}
+      {section === "balance" && <BalanceSheet {...fuelProps} />}
+      {section === "fuel-reports" && <FuelReports {...fuelProps} />}
+      {section === "fuel-setup" && <FuelSetup {...props} />}
+      {section === "staff" && <StaffPage path={path} refresh={refresh} />}
+      {soon && <ComingSoon name={section === "automotive" ? service.label : page.label} base={base}>
       {section === "finance" && <ModuleTabs tabs={[
         { label: "Overview", render: () => <Finance path={path} refresh={refresh} /> },
         { label: "Fleet clients", render: () => <BusinessLedger {...props} view="clients" /> },
@@ -178,6 +197,7 @@ export default function StationOperationsPage() {
       ]} />}
       {section === "automotive" && <StationTrade key={service.id} {...props} module={service.module} stock={data.stock} staff={staffFor(data.staff, service.module)} />}
       {section !== "automotive" && section !== "inventory" && sectionModules[section] && <StationTrade module={sectionModules[section]} stock={props.workspace.stock} staff={staffFor(props.workspace.staff, sectionModules[section])} path={path} refresh={refresh} />}
+      </ComingSoon>}
     </div>}
   </ModulePageShell>;
 }
