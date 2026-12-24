@@ -8,9 +8,9 @@ import { dateTime } from "@/components/station/operations";
 import { Box, Choices, Icon, InlineForm, Loading, Notice, Pill, SumTable } from "@/components/fuel/FuelUi";
 import { accessRead, accessWrite, useAccess, type Area, type Level } from "./access";
 
-type Role = { id: string; key: string | null; name: string; description: string | null; permissions: Record<Area, Level>; users: number; builtIn: boolean };
+type Role = { id: string; key: string | null; name: string; description: string | null; permissions: Record<Area, Level>; users: number; builtIn: boolean; assignable: boolean };
 type Person = { id: string; name: string; email: string; status: string; activeRole: string; roleId: string; homeLocation: string | null; allStations: boolean; lastLogin: string | null };
-type Team = { users: Person[]; roles: Role[]; stations: { id: string; name: string }[]; areas: { key: Area; label: string; note: string }[]; levels: Level[] };
+type Team = { owner: boolean; users: Person[]; roles: Role[]; stations: { id: string; name: string }[]; areas: { key: Area; label: string; note: string }[]; levels: Level[] };
 
 const levelNames: Record<Level, string> = { none: "No access", view: "View", edit: "Edit", manage: "Manage" };
 const levelNotes: Record<Level, string> = { none: "Hidden", view: "Read only", edit: "Can record", manage: "Can also change settings and void" };
@@ -23,9 +23,9 @@ function PersonFields({ team, person }: { team: Team; person?: Person }) {
   return <>
     <Field label="Full name" name="name" required maxLength={120} defaultValue={person?.name} />
     {!person && <Field label="Email (used to sign in)" name="email" type="email" required maxLength={190} />}
-    <Choices label="Role" name="roleId" defaultValue={person?.roleId} options={team.roles.map(role => ({ id: role.id, name: role.name }))} />
-    <Choices label="Works at" name="stationId" defaultValue={person ? person.allStations ? "all" : person.homeLocation ?? "" : ""} placeholder="Select station"
-      options={[...team.stations, { id: "all", name: "All stations" }]} />
+    <Choices label="Role" name="roleId" defaultValue={person?.roleId} options={team.roles.filter(role => role.assignable).map(role => ({ id: role.id, name: role.name }))} />
+    <Choices label="Works at" name="stationId" defaultValue={person ? person.allStations ? "all" : person.homeLocation ?? "" : team.stations.length === 1 && !team.owner ? team.stations[0].id : ""} placeholder="Select station"
+      options={team.owner ? [...team.stations, { id: "all", name: "All stations" }] : team.stations} />
   </>;
 }
 
@@ -43,13 +43,14 @@ const notice = (message: string, status: string) => status === "sent" ? toast.su
 function People({ team, refresh }: { team: Team; refresh: () => Promise<unknown> }) {
   const roleName = (id: string) => id === "owner" ? "Owner" : team.roles.find(role => role.id === id)?.name ?? "Station manager";
   const where = (person: Person) => person.activeRole === "Admin" || person.allStations ? "All stations" : team.stations.find(row => row.id === person.homeLocation)?.name ?? "Not assigned";
-  return <Box title="People who sign in" icon="group" flush actions={<Form label="Add user" reset success="" onSave={async fields => {
+  return <Box title={team.owner ? "People who sign in" : `People at ${team.stations.map(station => station.name).join(", ")}`} icon="group" flush
+    note={team.owner ? undefined : "You can add people here and give them roles with no more rights than your own. The business owner sets what each role can do."} actions={<Form label="Add user" reset success="" onSave={async fields => {
     passwordCheck(fields);
     const result = await accessWrite<{ emailStatus: string }>("/team/users", fields);
     notice(`${fields.name} added.`, result.emailStatus);
     await refresh();
   }}><PersonFields team={team} /><PasswordFields /></Form>}>
-    <SumTable rows={team.users} rowKey={row => row.id} exportName="users" exportTitle="Users and roles" columns={[
+    <SumTable rows={team.users} rowKey={row => row.id} empty={team.owner ? "No one added yet." : "No one added at this station yet. Use Add user."} exportName="users" exportTitle="Users and roles" columns={[
       { label: "Name", value: row => row.name, show: row => <div><b className="font-medium">{row.name}</b><span className="block text-xs text-muted-foreground">{row.email}</span></div> },
       { label: "Role", value: row => roleName(row.roleId), show: row => row.activeRole === "Admin" ? <Pill tone="live">Owner</Pill> : roleName(row.roleId) },
       { label: "Works at", value: where },
@@ -129,6 +130,12 @@ function RoleEditor({ team, role, refresh, onDone }: { team: Team; role?: Role; 
 
 function Roles({ team, refresh }: { team: Team; refresh: () => Promise<unknown> }) {
   const [adding, setAdding] = useState(false);
+  if (!team.owner) return <div className="space-y-4">
+    <p className="text-sm text-muted-foreground">What each role can do. Only the business owner can change these.</p>
+    {team.roles.map(role => <Box key={role.id} title={role.name} icon="badge" note={role.description ?? undefined} flush
+      actions={role.assignable ? <Pill tone="ok">You can give this</Pill> : <Pill>More rights than yours</Pill>}>
+      <Matrix id={role.id} team={team} value={role.permissions} /></Box>)}
+  </div>;
   return <div className="space-y-4">
     <div className="flex flex-wrap items-center justify-between gap-3">
       <p className="max-w-3xl text-sm text-muted-foreground">{team.levels.map(level => `${levelNames[level]}: ${levelNotes[level].toLowerCase()}`).join(". ")}.</p>
@@ -158,18 +165,19 @@ function BusinessProfile({ refresh }: { refresh: () => Promise<unknown> }) {
 }
 
 export function UsersPage() {
-  const { owner, loading } = useAccess();
+  const { can, loading } = useAccess();
+  const allowed = can("users", "manage");
   const cache = useQueryClient();
-  const team = useQuery({ queryKey: ["operations", "team"], enabled: owner, queryFn: () => accessRead<Team>("/team") });
+  const team = useQuery({ queryKey: ["operations", "team"], enabled: allowed, queryFn: () => accessRead<Team>("/team") });
   const refresh = () => cache.invalidateQueries({ queryKey: ["operations"] });
   if (loading) return <Loading what="users" />;
-  if (!owner) return <Notice tone="bad">Only the business owner can manage users and roles.</Notice>;
+  if (!allowed) return <Notice tone="bad">Your role cannot manage users. Ask the business owner.</Notice>;
   if (team.isLoading) return <Loading what="users" />;
   if (team.error) return <p role="alert" className="text-sm text-destructive">{errorMessage(team.error)}</p>;
   const data = team.data!;
   return <ModuleTabs scope="users" tabs={[
     { label: "People", render: () => <People team={data} refresh={refresh} /> },
     { label: "Roles & rights", render: () => <Roles team={data} refresh={refresh} /> },
-    { label: "Business profile", render: () => <BusinessProfile refresh={refresh} /> },
+    ...(data.owner ? [{ label: "Business profile", render: () => <BusinessProfile refresh={refresh} /> }] : []),
   ]} />;
 }

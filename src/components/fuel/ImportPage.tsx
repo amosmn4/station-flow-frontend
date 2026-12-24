@@ -33,7 +33,9 @@ const kindName = (kind: Kind) => kindInfo.find(item => item.kind === kind)?.labe
 const remembered = (kind: Kind) => { try { return JSON.parse(localStorage.getItem(`import.map.${kind}`) ?? "null") as Record<string, string> | null; } catch { return null; } };
 
 export function ImportPage({ path, refresh }: { path: string; refresh: () => Promise<unknown> }) {
-  const [kind, setKind] = useState<Kind>("sales");
+  const [kind, setKind] = useState<Kind>("readings");
+  const [other, setOther] = useState(false);
+  const step = (number: number) => other ? number : number - 1;
   const [fileName, setFileName] = useState("");
   const [sheets, setSheets] = useState<Sheet[]>([]);
   const [chosen, setChosen] = useState<string[]>([]);
@@ -176,17 +178,21 @@ export function ImportPage({ path, refresh }: { path: string; refresh: () => Pro
     <Notice>Bring in records from before Station Flow. {cutoff ? <>Dates must be before <b>{dayLabel(cutoff)}</b>, when the first live shift opened.</> : "Once the first live shift opens, only dates before it can be imported."}
       {" "}Nothing is saved until you have looked over the preview and confirmed it, and each import can be undone.</Notice>
 
-    <Box title="1. What are you importing?" icon="category">
+    {!other ? <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border bg-card px-4 py-3">
+      <p className="text-sm"><b>Monthly workbook.</b> <span className="text-muted-foreground">Upload it once: every month sheet is read and goes in as one import, with one preview and one undo.</span></p>
+      <Button variant="ghost" size="sm" onClick={() => { setOther(true); chooseKind("sales"); }}><Icon name="tune" size={18} />Import other records</Button>
+    </div> : <Box title="1. What are you importing?" icon="category" actions={<Button variant="ghost" size="sm" onClick={() => { setOther(false); chooseKind("readings"); }}>
+      <Icon name="arrow_back" size={18} />Back to the monthly workbook</Button>}>
       <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-3" role="radiogroup" aria-label="What to import">
-        {kindInfo.map(item => <button key={item.kind} type="button" role="radio" aria-checked={kind === item.kind} onClick={() => chooseKind(item.kind)}
+        {kindInfo.filter(item => item.kind !== "readings").map(item => <button key={item.kind} type="button" role="radio" aria-checked={kind === item.kind} onClick={() => chooseKind(item.kind)}
           className={`flex items-start gap-2 rounded-lg border p-3 text-left transition-colors ${kind === item.kind ? "border-primary bg-muted ring-1 ring-primary" : "hover:border-muted-foreground"}`}>
           <Icon name={item.icon} className={kind === item.kind ? "text-primary" : "text-muted-foreground"} />
           <span><span className="block text-sm font-semibold">{item.label}</span><span className="block text-xs text-muted-foreground">{item.note}</span></span>
         </button>)}
       </div>
-    </Box>
+    </Box>}
 
-    <Box title="2. Choose the workbook" icon="upload_file" note="Excel (.xlsx) or CSV. A workbook with one sheet per month is read in one go.">
+    <Box title={`${step(2)}. Choose the workbook`} icon="upload_file" note="Excel (.xlsx) or CSV. A workbook with one sheet per month is read in one go.">
       <div className="flex flex-wrap items-center gap-3">
         <Input type="file" accept=".xlsx,.csv" aria-label="Workbook" className="max-w-sm" onChange={event => { const file = event.target.files?.[0]; if (file) load(file); }} />
         {busy === "read" && <span className="text-sm text-muted-foreground">Reading the file…</span>}
@@ -209,7 +215,7 @@ export function ImportPage({ path, refresh }: { path: string; refresh: () => Pro
       </div>}
     </Box>
 
-    {sheets.length > 0 && <Box title="3. Match the columns" icon="table_chart" note={kind === "readings"
+    {sheets.length > 0 && <Box title={`${step(3)}. Match the columns`} icon="table_chart" note={kind === "readings"
       ? "Each day's block is found under its date, and the heading row is found by the word Nozzle. Columns not listed here can wait for a later update."
       : "Columns were matched by their headings. Check each one; the same choices are remembered for the next file."}>
       {kind === "sales" && <div className="mb-4 flex flex-wrap gap-4 text-sm" role="radiogroup" aria-label="How fuels are laid out">
@@ -244,7 +250,7 @@ export function ImportPage({ path, refresh }: { path: string; refresh: () => Pro
       </div>
     </Box>}
 
-    {sheets.length > 0 && <Box title="4. Preview and confirm" icon="fact_check" flush>
+    {sheets.length > 0 && <Box title={`${step(4)}. Preview and confirm`} icon="fact_check" flush>
       <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
         <p className="text-sm">{missing.length || fuelMissing ? <span className="text-destructive">Match {[...missing, ...(fuelMissing ? ["at least one fuel"] : [])].join(", ")} first.</span>
           : <>{built.rows.length} rows found in {new Set(built.rows.map(row => row.sheet)).size} of {chosen.length} sheet{chosen.length === 1 ? "" : "s"}{built.skipped ? `, ${built.skipped} total or blank-date rows left out` : ""}.</>}</p>

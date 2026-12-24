@@ -113,10 +113,10 @@ export default function StationOperationsPage() {
   const { list, station, select } = useStationSelection();
   const path = station ? `/${station.id}` : "";
   const stationless = section === "locations" || section === "users";
-  const { can, owner, loading: accessLoading } = useAccess();
+  const { can, loading: accessLoading } = useAccess();
   const area = pageArea(section);
-  const permitted = !area || (area.area === "users" ? owner : can(area.area, area.level));
-  const home = [...fuelPages, ...financePages, ...peoplePages].find(item => item.area === "users" ? owner : can(item.area, item.level));
+  const permitted = !area || can(area.area, area.level);
+  const home = [...fuelPages, ...financePages, ...peoplePages].find(item => can(item.area, item.level));
   const workspace = useQuery({ queryKey: ["operations", path, "workspace"], enabled: !!station && !!page && !stationless && permitted,
     queryFn: () => read<Workspace>(`${path}/workspace`) });
   const refresh = () => cache.invalidateQueries({ queryKey: ["operations"] });
