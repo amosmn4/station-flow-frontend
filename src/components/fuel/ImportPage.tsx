@@ -6,8 +6,8 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { errorMessage, selectClass } from "@/components/station/StationControls";
 import { dayLabel, fuelRead, fuelWrite } from "./fuelData";
-import { Box, FuelDot, Icon, Notice, Pill } from "./FuelUi";
-import { build, fuelColumns, guess, headerRow, headers, readFile, targets, type Kind, type Sheet } from "./importSheets";
+import { Box, Icon, Notice, Pill } from "./FuelUi";
+import { build, columnNames, fuelColumns, guess, headerRow, readFile, targets, type Kind, type Sheet } from "./importSheets";
 
 type Batch = { id: string; kind: Kind; fileName: string; rows: number; createdAt: string; undoneAt: string | null; by: string };
 type Problem = { index: number; sheet: string; line: number; message: string };
@@ -15,18 +15,20 @@ type Check = { ok: number; problems: Problem[]; cutoff: string | null };
 
 const kindInfo: { kind: Kind; label: string; note: string; icon: string }[] = [
   { kind: "sales", label: "Daily sales", note: "Litres and money per day. Fills every report.", icon: "local_gas_station" },
+  { kind: "readings", label: "Pump readings", note: "Your daily nozzle sheet. Sales come from the meters.", icon: "speed" },
   { kind: "deliveries", label: "Deliveries", note: "Fuel received from suppliers.", icon: "local_shipping" },
   { kind: "clients", label: "Fleet clients", note: "With what each owed at the start.", icon: "groups" },
   { kind: "fleet", label: "Fleet sales", note: "Fuel taken on credit. Import clients first.", icon: "receipt_long" },
   { kind: "payments", label: "Client payments", note: "Paid against the oldest invoices first.", icon: "payments" },
 ];
 const totalsOf: Record<Kind, string[]> = {
-  sales: ["litres", "amount", "cash", "mpesa", "bank", "credit", "expenses"], deliveries: ["litres", "value", "transportCost"],
+  sales: ["litres", "amount", "cash", "mpesa", "bank", "credit", "expenses"], readings: ["litres", "amount"], deliveries: ["litres", "value", "transportCost"],
   clients: ["opening", "creditLimit"], fleet: ["litres", "amount"], payments: ["amount"],
 };
 const numberOf = (value: unknown) => { const parsed = Number(String(value ?? "").replace(/[,\s]/g, "")); return Number.isFinite(parsed) ? parsed : 0; };
 const figure = (value: number) => value.toLocaleString("en-KE", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const shown = (value: unknown) => typeof value === "number" ? String(Math.round(value * 100) / 100) : String(value ?? "");
+const worked: Record<string, string> = { litres: "Litres sold", amount: "Cash taken", day: "Date" };
 const kindName = (kind: Kind) => kindInfo.find(item => item.kind === kind)?.label ?? kind;
 const remembered = (kind: Kind) => { try { return JSON.parse(localStorage.getItem(`import.map.${kind}`) ?? "null") as Record<string, string> | null; } catch { return null; } };
 
@@ -43,20 +45,21 @@ export function ImportPage({ path, refresh }: { path: string; refresh: () => Pro
   const [check, setCheck] = useState<Check | null>(null);
   const [busy, setBusy] = useState("");
   const [confirmed, setConfirmed] = useState(false);
-  const [filter, setFilter] = useState<"all" | "ready" | "problems">("all");
+  const [filter, setFilter] = useState<"all" | "ready" | "problems" | "warnings">("all");
   useEffect(() => { setConfirmed(false); setFilter("all"); }, [check]);
   const history = useQuery({ queryKey: ["operations", path, "fuel", "imports"], queryFn: () => fuelRead<{ cutoff: string | null; batches: Batch[] }>(path, "/imports") });
 
-  const names = useMemo(() => {
-    const all: string[] = [];
-    for (const sheet of sheets.filter(item => chosen.includes(item.name))) for (const name of headers(sheet, header)) if (!all.includes(name)) all.push(name);
-    return all;
-  }, [sheets, chosen, header]);
+  const columns = useMemo(() => columnNames(sheets.filter(item => chosen.includes(item.name)), header, kind), [sheets, chosen, header, kind]);
+  const names = columns.map(column => column.name);
   const plan = { kind, layout, map, header, year, sheets: chosen };
   const built = useMemo(() => sheets.length ? build(sheets, plan) : { rows: [], skipped: 0 }, [sheets, kind, layout, map, header, year, chosen]);
   const fields = targets[kind].filter(target => !(kind === "sales" && layout === "columns" && ["fuelType", "litres", "amount", "price"].includes(target.key)));
   const missing = fields.filter(target => target.required && !map[target.key]).map(target => target.label);
   const fuelMissing = kind === "sales" && layout === "columns" && !fuelColumns.some(fuel => map[`litres:${fuel}`] || map[`amount:${fuel}`]);
+  const fieldList = [...(kind === "sales" && layout === "columns" ? fuelColumns.flatMap(fuel => [{ key: `litres:${fuel}`, label: `${fuel} litres`, required: false }, { key: `amount:${fuel}`, label: `${fuel} amount`, required: false }]) : []),
+    ...fields.map(field => ({ key: field.key, label: field.label, required: !!field.required }))];
+  const fieldOf = (name: string) => Object.entries(map).find(([, value]) => value === name)?.[0] ?? "";
+  const absent = fieldList.filter(field => !map[field.key] || !names.includes(map[field.key])).sort((a, b) => Number(b.required) - Number(a.required));
 
   function remap(nextKind: Kind, nextLayout: typeof layout, list: string[]) {
     const saved = remembered(nextKind);
@@ -66,19 +69,19 @@ export function ImportPage({ path, refresh }: { path: string; refresh: () => Pro
   }
   function chooseKind(next: Kind) {
     setKind(next);
-    remap(next, layout, names);
+    remap(next, layout, columnNames(sheets.filter(item => chosen.includes(item.name)), header, next).map(column => column.name));
   }
   async function load(file: File) {
     setBusy("read");
     try {
       const read = await readFile(file);
       if (!read.length) throw new Error("This file has no sheets with data.");
-      const top = headerRow(read[0]);
+      const top = headerRow(read[0], kind);
       setSheets(read);
       setFileName(file.name);
       setChosen(read.map(sheet => sheet.name));
       setHeader(top);
-      const list = headers(read[0], top);
+      const list = columnNames(read, top, kind).map(column => column.name);
       const hasFuelColumn = list.some(name => /^(fuel|product|grade)$/i.test(name.trim()));
       setLayout(hasFuelColumn ? "rows" : "columns");
       remap(kind, hasFuelColumn ? "rows" : "columns", list);
@@ -89,7 +92,11 @@ export function ImportPage({ path, refresh }: { path: string; refresh: () => Pro
     }
   }
   function setField(key: string, value: string) {
-    setMap(current => { const next = { ...current }; if (value) next[key] = value; else delete next[key]; return next; });
+    setMap(current => { const next = Object.fromEntries(Object.entries(current).filter(([field, name]) => field !== key && (!value || name !== value))); if (value) next[key] = value; return next; });
+    setCheck(null);
+  }
+  function setColumn(name: string, key: string) {
+    setMap(current => { const next = Object.fromEntries(Object.entries(current).filter(([field, value]) => value !== name && field !== key)); if (key) next[key] = name; return next; });
     setCheck(null);
   }
   async function runCheck() {
@@ -136,7 +143,23 @@ export function ImportPage({ path, refresh }: { path: string; refresh: () => Pro
   const good = check ? check.ok : 0;
   const problemAt = new Map((check?.problems ?? []).map(problem => [problem.index, problem.message]));
   const sums = totalsOf[kind].filter(key => built.rows.some(row => numberOf(row[key])));
-  const label = (key: string) => targets[kind].find(item => item.key === key)?.label ?? key;
+  const label = (key: string) => worked[key] && kind === "readings" ? worked[key] : targets[kind].find(item => item.key === key)?.label ?? key;
+  const warnAt = new Map<number, string>();
+  if (kind === "readings") {
+    const value = (cell: unknown) => { const parsed = Number(String(cell ?? "").replace(/[,\s]/g, "")); return String(cell ?? "").trim() !== "" && Number.isFinite(parsed) ? parsed : NaN; };
+    const order = built.rows.map((row, index) => ({ row, index })).sort((a, b) => String(a.row.nozzle).localeCompare(String(b.row.nozzle)) || String(a.row.day).localeCompare(String(b.row.day)));
+    order.forEach(({ row, index }, place) => {
+      const notes: string[] = [];
+      const before = order[place - 1]?.row;
+      if (before && before.nozzle === row.nozzle) {
+        if (Math.abs(value(row.electronicOpening) - value(before.electronicClosing)) > 0.01) notes.push(`electronic opening is not the closing of ${dayLabel(String(before.day))}`);
+        if (Math.abs(value(row.cashOpening) - value(before.cashClosing)) > 0.01) notes.push(`cash opening is not the closing of ${dayLabel(String(before.day))}`);
+      }
+      const manual = value(row.manualClosing) - value(row.manualOpening);
+      if (Number.isFinite(manual) && Math.abs(manual - Number(row.litres)) > 1) notes.push(`manual litres differ from electronic by ${Math.abs(manual - Number(row.litres)).toFixed(2)} L`);
+      if (notes.length) warnAt.set(index, notes.join("; "));
+    });
+  }
   const groups = check ? [...built.rows.reduce((all, row, index) => {
     const name = kind === "clients" || !/^\d{4}-\d{2}/.test(String(row.day ?? "")) ? String(row.sheet) : String(row.day).slice(0, 7);
     const group = all.get(name) ?? { name, rows: 0, problems: 0, days: new Set<string>(), totals: Object.fromEntries(sums.map(key => [key, 0])) as Record<string, number> };
@@ -148,13 +171,13 @@ export function ImportPage({ path, refresh }: { path: string; refresh: () => Pro
   }, new Map<string, { name: string; rows: number; problems: number; days: Set<string>; totals: Record<string, number> }>()).values()].sort((a, b) => a.name.localeCompare(b.name)) : [];
   const monthName = (name: string) => /^\d{4}-\d{2}$/.test(name) ? new Date(`${name}-01T00:00:00Z`).toLocaleDateString("en-GB", { month: "long", year: "numeric", timeZone: "UTC" }) : name;
   const columnsShown = built.rows.length ? Object.keys(built.rows[0]).filter(name => !["sheet", "line"].includes(name)) : [];
-  const listed = built.rows.map((row, index) => ({ row, index })).filter(({ index }) => filter === "all" || (filter === "problems") === problemAt.has(index));
+  const listed = built.rows.map((row, index) => ({ row, index })).filter(({ index }) => filter === "all" || (filter === "warnings" ? warnAt.has(index) && !problemAt.has(index) : (filter === "problems") === problemAt.has(index)));
   return <div className="space-y-4">
     <Notice>Bring in records from before Station Flow. {cutoff ? <>Dates must be before <b>{dayLabel(cutoff)}</b>, when the first live shift opened.</> : "Once the first live shift opens, only dates before it can be imported."}
       {" "}Nothing is saved until you have looked over the preview and confirmed it, and each import can be undone.</Notice>
 
     <Box title="1. What are you importing?" icon="category">
-      <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-5" role="radiogroup" aria-label="What to import">
+      <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-3" role="radiogroup" aria-label="What to import">
         {kindInfo.map(item => <button key={item.kind} type="button" role="radio" aria-checked={kind === item.kind} onClick={() => chooseKind(item.kind)}
           className={`flex items-start gap-2 rounded-lg border p-3 text-left transition-colors ${kind === item.kind ? "border-primary bg-muted ring-1 ring-primary" : "hover:border-muted-foreground"}`}>
           <Icon name={item.icon} className={kind === item.kind ? "text-primary" : "text-muted-foreground"} />
@@ -176,8 +199,8 @@ export function ImportPage({ path, refresh }: { path: string; refresh: () => Pro
             {sheet.name}<span className="text-xs text-muted-foreground">{Math.max(sheet.rows.length - header - 1, 0)} rows</span></label>)}</div>
         </fieldset>
         <div className="flex flex-wrap gap-4">
-          <div className="space-y-1"><Label htmlFor="import-header">Headings are on row</Label>
-            <Input id="import-header" type="number" min={1} max={30} className="h-9 w-24" value={header + 1} onChange={event => { setHeader(Math.max(0, Number(event.target.value) - 1)); setCheck(null); }} /></div>
+          {kind !== "readings" && <div className="space-y-1"><Label htmlFor="import-header">Headings are on row</Label>
+            <Input id="import-header" type="number" min={1} max={30} className="h-9 w-24" value={header + 1} onChange={event => { setHeader(Math.max(0, Number(event.target.value) - 1)); setCheck(null); }} /></div>}
           <div className="space-y-1"><Label htmlFor="import-year">Year, when a sheet gives only the day</Label>
             <Input id="import-year" type="number" min={2015} max={2100} className="h-9 w-28" value={year} onChange={event => { setYear(Number(event.target.value)); setCheck(null); }} /></div>
           {kind === "clients" && <div className="space-y-1"><Label htmlFor="import-opening">Opening balances are as at</Label>
@@ -186,34 +209,45 @@ export function ImportPage({ path, refresh }: { path: string; refresh: () => Pro
       </div>}
     </Box>
 
-    {sheets.length > 0 && <Box title="3. Match the columns" icon="table_chart" note="Columns were matched by their headings. Check each one; the same choices are remembered for the next file.">
+    {sheets.length > 0 && <Box title="3. Match the columns" icon="table_chart" note={kind === "readings"
+      ? "Each day's block is found under its date, and the heading row is found by the word Nozzle. Columns not listed here can wait for a later update."
+      : "Columns were matched by their headings. Check each one; the same choices are remembered for the next file."}>
       {kind === "sales" && <div className="mb-4 flex flex-wrap gap-4 text-sm" role="radiogroup" aria-label="How fuels are laid out">
         <label className="flex items-center gap-2"><input type="radio" checked={layout === "columns"} onChange={() => { setLayout("columns"); remap(kind, "columns", names); }} />Each fuel has its own columns</label>
         <label className="flex items-center gap-2"><input type="radio" checked={layout === "rows"} onChange={() => { setLayout("rows"); remap(kind, "rows", names); }} />One row per fuel, with a fuel column</label>
       </div>}
-      {kind === "sales" && layout === "columns" && <div className="mb-4 overflow-x-auto"><table className="w-full max-w-2xl text-sm">
-        <thead><tr className="border-b text-left text-xs text-muted-foreground"><th className="py-2 pr-3">Fuel</th><th className="py-2 pr-3">Litres column</th><th className="py-2">Amount column</th></tr></thead>
-        <tbody>{fuelColumns.map(fuel => <tr key={fuel} className="border-b last:border-0">
-          <td className="py-2 pr-3 font-medium"><FuelDot type={fuel} />{fuel}</td>
-          {(["litres", "amount"] as const).map(part => <td key={part} className="py-2 pr-3">
-            <select aria-label={`${fuel} ${part}`} className={selectClass} value={map[`${part}:${fuel}`] ?? ""} onChange={event => setField(`${part}:${fuel}`, event.target.value)}>
+      <div className="mb-3 flex flex-wrap items-center gap-2 text-sm">
+        <Pill tone="ok">{names.filter(fieldOf).length} matched</Pill>
+        <Pill>{names.filter(name => !fieldOf(name)).length} in your workbook, not used</Pill>
+        {absent.some(field => field.required) || fuelMissing ? <Pill tone="bad">{absent.filter(field => field.required).length + (fuelMissing ? 1 : 0)} needed and missing</Pill> : <Pill tone="ok">Nothing needed is missing</Pill>}
+      </div>
+      <div className="grid gap-4 lg:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
+        <div className="overflow-x-auto rounded-lg border"><table className="w-full text-sm">
+          <thead><tr className="border-b bg-muted/40 text-left text-xs text-muted-foreground"><th className="px-3 py-2">In your workbook</th><th className="px-3 py-2">Example</th><th className="px-3 py-2">Goes to</th></tr></thead>
+          <tbody>{columns.map(column => <tr key={column.name} className="border-b last:border-0">
+            <td className="px-3 py-1.5 font-medium">{column.name}</td>
+            <td className="max-w-[10rem] truncate px-3 py-1.5 tabular-nums text-muted-foreground">{column.example}</td>
+            <td className="px-3 py-1.5"><select aria-label={`${column.name} goes to`} className={`${selectClass} ${fieldOf(column.name) ? "" : "text-muted-foreground"}`} value={fieldOf(column.name)} onChange={event => setColumn(column.name, event.target.value)}>
+              <option value="">Not used</option>{fieldList.map(field => <option key={field.key} value={field.key}>{field.label}{map[field.key] && map[field.key] !== column.name ? " (in use)" : ""}</option>)}
+            </select></td></tr>)}</tbody>
+        </table>{!columns.length && <p className="p-3 text-sm text-muted-foreground">{kind === "readings" ? "No sheet has a Nozzle heading. Choose the sheet with your pump readings." : "No headings found on this row."}</p>}</div>
+        <div className="rounded-lg border">
+          <h3 className="border-b px-3 py-2 text-sm font-semibold">Missing from your workbook</h3>
+          {absent.length ? <ul>{absent.map(field => <li key={field.key} className="flex items-center gap-3 border-b px-3 py-2 last:border-0">
+            <span className="min-w-0 flex-1 text-sm">{field.label}{field.required ? <span className="text-destructive"> *</span> : <span className="block text-xs text-muted-foreground">Optional</span>}</span>
+            <select aria-label={`Column for ${field.label}`} className={`${selectClass} max-w-[11rem]`} value="" onChange={event => setField(field.key, event.target.value)}>
               <option value="">Not in the file</option>{names.map(name => <option key={name} value={name}>{name}</option>)}
-            </select></td>)}
-        </tr>)}</tbody>
-      </table></div>}
-      <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
-        {fields.map(target => <div key={target.key} className="space-y-1">
-          <Label htmlFor={`map-${target.key}`}>{target.label}{target.required && <span className="text-destructive"> *</span>}</Label>
-          <select id={`map-${target.key}`} className={selectClass} value={map[target.key] ?? ""} onChange={event => setField(target.key, event.target.value)}>
-            <option value="">{target.required ? "Choose a column" : "Not in the file"}</option>{names.map(name => <option key={name} value={name}>{name}</option>)}
-          </select></div>)}
+            </select></li>)}</ul>
+            : <p className="p-3 text-sm text-muted-foreground">Everything the system reads is matched.</p>}
+          {fuelMissing && <p className="border-t px-3 py-2 text-sm text-destructive">Match the litres or amount column of at least one fuel.</p>}
+        </div>
       </div>
     </Box>}
 
     {sheets.length > 0 && <Box title="4. Preview and confirm" icon="fact_check" flush>
       <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
         <p className="text-sm">{missing.length || fuelMissing ? <span className="text-destructive">Match {[...missing, ...(fuelMissing ? ["at least one fuel"] : [])].join(", ")} first.</span>
-          : <>{built.rows.length} rows found in {chosen.length} sheet{chosen.length === 1 ? "" : "s"}{built.skipped ? `, ${built.skipped} total or blank-date rows left out` : ""}.</>}</p>
+          : <>{built.rows.length} rows found in {new Set(built.rows.map(row => row.sheet)).size} of {chosen.length} sheet{chosen.length === 1 ? "" : "s"}{built.skipped ? `, ${built.skipped} total or blank-date rows left out` : ""}.</>}</p>
         <Button variant={check ? "ghost" : "default"} disabled={!!missing.length || fuelMissing || !built.rows.length || !!busy} onClick={runCheck}>
           <Icon name={check ? "refresh" : "preview"} size={18} />{busy === "check" ? "Checking…" : check ? "Check again" : "Preview import"}</Button>
       </div>
@@ -235,18 +269,19 @@ export function ImportPage({ path, refresh }: { path: string; refresh: () => Pro
         <p className="border-t px-4 py-2 text-xs text-muted-foreground">Totals count only the rows that will be imported. Compare them with the totals in your workbook before you confirm.</p>
 
         <div className="flex flex-wrap items-center gap-2 border-t px-4 py-2" role="radiogroup" aria-label="Rows to show">
-          {([["all", `All ${built.rows.length}`], ["ready", `Ready ${good}`], ["problems", `Problems ${check.problems.length}`]] as const).map(([value, text]) =>
+          {([["all", `All ${built.rows.length}`], ["ready", `Ready ${good}`], ["problems", `Problems ${check.problems.length}`], ...(warnAt.size ? [["warnings", `To look at ${warnAt.size}`] as const] : [])] as const).map(([value, text]) =>
             <button key={value} type="button" role="radio" aria-checked={filter === value} onClick={() => setFilter(value)}
               className={`rounded-md border px-2.5 py-1 text-xs font-medium ${filter === value ? "border-primary bg-muted text-foreground" : "text-muted-foreground hover:text-foreground"}`}>{text}</button>)}
         </div>
         <div className="max-h-96 overflow-auto border-t"><table className="w-full text-sm">
-          <thead className="sticky top-0 bg-card"><tr className="border-b text-left text-xs text-muted-foreground"><th className="px-3 py-2">Sheet</th><th className="px-3 py-2">Row</th>
-            {columnsShown.map(name => <th key={name} className={`px-3 py-2 ${totalsOf[kind].includes(name) ? "text-right" : ""}`}>{label(name)}</th>)}<th className="px-3 py-2">Status</th></tr></thead>
+          <thead className="sticky top-0 bg-card"><tr className="border-b text-left text-xs text-muted-foreground"><th className="px-3 py-2">Sheet</th><th className="px-3 py-2">Row</th><th className="px-3 py-2">Status</th>
+            {columnsShown.map(name => <th key={name} className={`px-3 py-2 ${totalsOf[kind].includes(name) ? "text-right" : ""}`}>{label(name)}</th>)}</tr></thead>
           <tbody>{listed.slice(0, 500).map(({ row, index }) => <tr key={index} className="border-b last:border-0">
             <td className="whitespace-nowrap px-3 py-1.5">{String(row.sheet)}</td><td className="px-3 py-1.5 tabular-nums">{String(row.line)}</td>
+            <td className="px-3 py-1.5">{problemAt.has(index) ? <span className="text-destructive">{problemAt.get(index)}</span>
+              : warnAt.has(index) ? <span className="flex items-center gap-2 whitespace-nowrap"><Pill tone="warn">Look at</Pill><span className="text-xs">{warnAt.get(index)}</span></span> : <Pill tone="ok">Ready</Pill>}</td>
             {columnsShown.map(name => <td key={name} className={`whitespace-nowrap px-3 py-1.5 tabular-nums ${totalsOf[kind].includes(name) ? "text-right" : ""}`}>
-              {name === "day" && row.day ? dayLabel(String(row.day)) : totalsOf[kind].includes(name) && shown(row[name]) !== "" ? figure(numberOf(row[name])) : shown(row[name])}</td>)}
-            <td className="px-3 py-1.5">{problemAt.has(index) ? <span className="text-destructive">{problemAt.get(index)}</span> : <Pill tone="ok">Ready</Pill>}</td></tr>)}</tbody>
+              {name === "day" && row.day ? dayLabel(String(row.day)) : totalsOf[kind].includes(name) && shown(row[name]) !== "" ? figure(numberOf(row[name])) : shown(row[name])}</td>)}</tr>)}</tbody>
         </table>
           {listed.length > 500 && <p className="px-4 py-2 text-xs text-muted-foreground">Showing the first 500 of {listed.length} rows.</p>}
           {!listed.length && <p className="px-4 py-3 text-sm text-muted-foreground">No rows here.</p>}
